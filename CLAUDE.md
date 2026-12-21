@@ -461,7 +461,8 @@ docs/HANDOVER_LETTERS.md is the full record.
   wait, for the day his style needs a composer that does not exist yet.
 - **No API spend on letters.** The writing routine on his subscription writes
   them (`drafts.py` kind `letter`, `NO_API`, docs/ROUTINE_WRITER.md), daily at
-  12:47 London plus the Sunday and Thursday runs. An unanswered letter waits.
+  12:47 London plus the Sunday and Thursday runs. On 2026-12-21 only Thursday is
+  on (`NOW.md`). An unanswered letter waits.
   The watchdog mails him when letters have waited 36 hours with none written,
   or one role's letters fail their check 3 times (`alerts.writer_problems`).
 - **Form answers too, since 2026-10-26** (his answer: "Yes, move them").
