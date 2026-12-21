@@ -264,11 +264,11 @@ necessary."
 | Layer | Commands and jobs |
 |---|---|
 | 1. Scheduled, no model | drain (the clock), run and source (sweeps, gates, function bar, company bar, radar, staging), process (reconcile, learn, people, invariants, archive, layout), settle, close-submitted, confirmations, actions, drafts, watchdog, stats, spend, doctor, preflight, recon, amendments, portfolios, discover, companies, verify, invariants, layout, archive, door-coverage, door-cards, bridges, review-email |
-| 2. API, unattended | judge (inside run and source); lookalike (once per company per 30 days); score-builds (hourly, his score of 7 or more, at most 3 a run, from 2026-10-14); judge-eval, blind-set, blind-eval on demand; and, until the routine is on, every writing job as a fallback. All under the monthly ceiling |
-| 3. Subscription routine | the case for each row, the opening line on each door-in card (drafts.py, docs/ROUTINE_WRITER.md). Stays on the API, with the reason in ROUTINE_WRITER.md: tailor, essay, cold_targets, newsletter |
+| 2. API, unattended | judge (inside run and source); lookalike (once per company per 30 days); score-builds (hourly, his score of 7 or more, at most 3 a run, from 2026-10-14); judge-eval, blind-set, blind-eval on demand; cold_targets and newsletter; and the case and door observation when the routine has not answered in 48 hours. All under the monthly ceiling |
+| 3. Subscription routine | the case for each row, the opening line on each door-in card, letters and CV text (since 2026-10-15) and form answers (since 2026-10-26) (drafts.py, docs/ROUTINE_WRITER.md). Stays on the API, with the reason in ROUTINE_WRITER.md: judge, cold_targets, newsletter, lookalike |
 | 4. Control Center | the Hunt lane: prepare and open applications (for a Yes or a score of 7 or more), mark applied, record what happened, and rule on a role there if he wants to (since 2026-10-13 he rules on the sheet, in K and M); the Advisory lane: door-in cards with hunter's route and opening line. The new roles email links to the sheet |
 | Repair kit, by hand | retire, unretire, restore, decline, prune-sheet, regate, build, bank-check, bank-seed, gtm-seed, audit-forms, simulate, set-dropdown, approvals, applied, packages, learn, newsletter, reconcile |
-| Proposed for retirement, his call | migrate-columns, migrate-sheet, dedupe-db, recover-verdicts, clear-unverdicted, prune-orphans, disconnect (one-off repairs, done); apply-local and watch (a Windows script; the extension does this); submit (a headless press the bot check refuses; the last click is his) |
+| Retired, no longer commands | migrate-columns, migrate-sheet, dedupe-db, recover-verdicts, clear-unverdicted, prune-orphans, disconnect (one-off repairs, done); apply-local and watch (a Windows script; the extension does this); submit (a headless press the bot check refuses; the last click is his) |
 
 ## 2026-10-08: Stages 0 to 4, built on branches
 

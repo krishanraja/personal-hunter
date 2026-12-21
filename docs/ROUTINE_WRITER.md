@@ -1,13 +1,15 @@
 # The writing routine
 
 A Claude Code routine on Krish's subscription that writes the prose hunter
-needs, so the API pays only for the judge. It runs after each batch (Sunday
-and Thursday) and can be fired by hand. Hunter checks every answer before
-using it (`src/hunter/drafts.py`); a request the routine never answers falls
-back to the API after 48 hours, under the monthly ceiling.
+needs, so the API pays only for the judge. It was set up as three scheduled
+tasks: after each batch (Sunday and Thursday) and daily at 12:47 London. On
+2026-12-21 only Thursday is on; Sunday and daily were switched off on
+2026-11-20. It can be fired by hand. Hunter checks every answer before using it (`src/hunter/drafts.py`). A case or door observation the routine never
+answers falls back to the API after 48 hours, under the monthly ceiling. A
+letter or a form answer never does: it waits for the next run.
 
-It is switched on by `hunter_writer = routine` in `system_config`. With the
-default, `api`, nothing is queued and the routine finds an empty queue.
+It is on: `hunter_writer = routine` in `system_config` (read 2026-12-21). With
+the code default, `api`, nothing is queued and the routine finds an empty queue.
 
 ## What the routine may write, and nothing else
 
@@ -24,7 +26,7 @@ job, after its own checks.
 > You are the hunter writing routine for Krish Raja. Load the krish-voice and
 > krish-principles skills first and write in his voice.
 >
-> 1. Clone krishanraja/hunter (main). No install is needed: run hunter's
+> 1. Clone krishanraja/personal-hunter (main). No install is needed: run hunter's
 >    check from the checkout with `PYTHONPATH=src`.
 > 2. Read the queue through the Supabase API (project Mindmaker OS,
 >    `gojpffsrxybbpbdzzrvs`):
@@ -104,7 +106,8 @@ them"; about $7 a month on the API). Prepare queues one request per form
 (`apply/essays.py`, `from_routine`) and holds the Apply email. Once the
 routine's answers pass the same checks, the hourly drafts step asks for
 Prepare itself, so the email goes with no second press: at most a day after
-he pressed it. `hunter_essay_writer = api` puts them back on the API.
+he pressed it while the daily task is on, and up to a week while only Thursday
+runs. `hunter_essay_writer = api` puts them back on the API.
 
 | Job | Why it stays |
 |---|---|

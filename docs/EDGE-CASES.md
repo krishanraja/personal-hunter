@@ -4,7 +4,8 @@ Krish, 2026-09-19: "map and proactively cater for any edge cases you can think
 of, guess them all".
 
 The loop is one sentence. He changes column A twice a week; everything else
-happens without him. This file is the list of things that can stop that
+happens without him. (Since 2026-10-13 the change is a score in K Krish Score;
+column A still works.) This file is the list of things that can stop that
 sentence being true, what notices each one, and what it does about it.
 
 Three outcomes, and every row below is one of them:

@@ -1,5 +1,8 @@
 # Handover: letters and CVs he would send as they are (2026-10-15)
 
+> A record, not the current state. The work it hands over is finished and live;
+> the rules now in force are in `CLAUDE.md` 3g and 3i.
+
 The session that started this ran out of weekly usage. This file is enough to
 pick it up. The repo is public, so everything private (the specimen letter, his
 phone numbers, his personal line, the full plan and the 73 review findings) is

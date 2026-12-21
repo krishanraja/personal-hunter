@@ -1,18 +1,29 @@
 # hunter
 
-Krish's job search engine. Sources senior roles, gates and scores them against
-canon, builds per-role CV and cover letter packages by lossless tailoring of
-the two Google Docs masters, stages rows into the Pipeline sheet, and reports.
-The system drafts; Krish sends.
+Hunter exists to put roles in front of Krish that are literally the mission
+with a salary, each with a CV and cover letter good enough to send unedited.
+A week that ends with roles staged and none scored has not done its job.
+
+It sources senior roles, gates and judges them against canon, stages the best
+on the Pipeline sheet, and builds a CV and cover letter for each one Krish
+wants. The system drafts; Krish sends.
+
+- The target and its deadline: [`docs/NORTH_STAR.md`](docs/NORTH_STAR.md).
+- Where it stands and the one next step: [`NOW.md`](NOW.md).
+- The rules, and the failure behind each: [`CLAUDE.md`](CLAUDE.md).
+
+**To move it today:** score the top of Pipeline 1 to 10 in K Krish Score. A 7
+or more builds the package.
 
 ## Governing spec
 
 The canon (Supabase `canon_documents`, slug `krish-canon`) governs. Section 9
 is the operating spec: 9.1 sourcing universe, 9.2 presentation bar, 9.3 the two
-auto-rejects, 9.4 gates G1 to G10, 9.9 artifact registry, 9.12 template
+auto-rejects, 9.4 the verification gates (`gates.py`; hunter has since added more), 9.9 artifact registry, 9.12 template
 contract, 9.13 Pipeline tab spec including the mandatory two-way
-reconciliation. hunter never edits canon; changes are filed to
-`workflow_proposals` with status `proposed`.
+reconciliation. hunter files canon changes to `workflow_proposals` with status
+`proposed` and never edits canon, with one exception Krish ruled on:
+`canonwrite.py` appends Krish's own reply to a fact question to 9.14.
 
 ## Ground rules
 
@@ -25,16 +36,20 @@ reconciliation. hunter never edits canon; changes are filed to
 - Never commit a secret. Secrets live in Supabase `system_config` and are read
   at runtime. The environment carries exactly two values: `SUPABASE_URL` and
   `SUPABASE_SERVICE_ROLE_KEY`.
-- Per-role copies only (`KrishRaja_CV_{Company}`, `KrishRaja_CoverLetter_{Company}`).
+- Per-role copies only, one folder per application under Hunter's Drive folder.
   Never a new master, never a version number on a copy.
+- Letters, CVs and form answers follow the house style and are written by the
+  routine in [`docs/ROUTINE_WRITER.md`](docs/ROUTINE_WRITER.md), then checked by
+  hunter before use (`CLAUDE.md` 3g).
 - The masters are read live at run time. Cached descriptions of them are never
   trusted; `read_master_facts` refuses to build when the live structure moves.
 
 ## The approval gate
 
 `notify.py` sends through Gmail `users.messages.send` on the OAuth plane, and the
-reply loop reads through `gmail.readonly`. The stored refresh token carried
-neither, so the consent has to be granted once, on the machine with the browser.
+reply loop reads through `gmail.readonly`. Both are granted. The steps below are
+for granting them again if Google ever revokes the token, on a machine with a
+browser.
 
 Use the standalone script at the repo root. It is standard library only: no
 `pip install`, no `PYTHONPATH`, no repo import, so it runs on a bare Python on
@@ -53,15 +68,13 @@ from `system_config` itself.
 for use inside a checkout where the package is installed (`pip install -e .`).
 A test asserts the two request identical scopes, so they cannot drift.
 
-It opens a loopback consent flow, requests all four scopes together
-(`documents drive spreadsheets gmail.send`), and refuses to write unless all four
-come back AND a Gmail call and a Sheets read both succeed. A consent that added
+It opens a loopback consent flow, requests all five scopes together
+(`documents drive spreadsheets gmail.send gmail.readonly`), and refuses to write
+unless all five come back AND a Gmail call and a Sheets read both succeed. A consent that added
 `gmail.send` while dropping `spreadsheets` would break the sheet writer with no
 visible error until the next scheduled run, so that check is the point of the
-module. Until the grant exists, `notify.send_email` falls back to stdout and says
+module. Without a grant, `notify.send_email` falls back to stdout and says
 how to fix it, so everything downstream stays testable.
-
-The Gmail API is already enabled on the project; only the scope was missing.
 
 ## Runtime
 
@@ -69,10 +82,15 @@ GitHub Actions, `.github/workflows/hunter.yml`. The two repo secrets are
 `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`; everything else is read from
 Supabase `system_config` at run time.
 
-- Mon and Thu 08:27 UTC: `python -m hunter.run run` (process, then source).
-- Hourly: `python -m hunter.run drain`, the fallback for the Control Center
-  buttons. A button press normally arrives as a `repository_dispatch`
-  (`hunter-process`, `hunter-source`, `hunter-packages`) carrying the
+- Two batches a week are owed: Sunday 13:00 London and Thursday 08:27 UTC
+  (`run`, which is process then source). `schedule.py` decides on every drain
+  whether one is owed, from the run record, so a late clock delays a batch and
+  never loses it.
+- Hourly: `python -m hunter.run drain` and the passes around it. The clock is
+  Control Center's (`api/hunter/tick.ts`), which sends `hunter-drain`. The
+  six-hourly cron in the workflow is only the fallback.
+- A Control Center button arrives as a `repository_dispatch` (`hunter-run`,
+  `hunter-process`, `hunter-source`, `hunter-packages`) carrying the
   `hunter_commands` id and runs within a minute.
 - `workflow_dispatch` runs any command by hand.
 - One job at a time (`concurrency: hunter`), so two runs never touch the
@@ -82,8 +100,20 @@ The Claude Routines that ran this before 2026-09-07 are retired.
 
 ## The loop
 
-Krish changes column A on the Pipeline tab (Yes, Applied, Declined - reason).
-`process` does the rest, in order: reconcile the sheet with
+Krish scores a role 1 to 10 in K Krish Score on the Pipeline tab, and says why
+in M Krish Reaction when there is something to say. In the hourly drain:
+
+- **7 or more** builds the CV and cover letter (`score-builds`, at most three a
+  run, highest score first). The writing routine drafts the letter first.
+- **6** stays on Pipeline.
+- **1 to 5** leaves for the Applied tab, and hunter learns from it.
+
+When a package is ready, the Hunt lane in Control Center prepares the form and
+sends the Apply email. Krish opens the filled form and presses Submit.
+
+Column A (Yes, Applied, Declined - reason) still works and is the older record.
+Applied or Declined there always wins, and a score wins over an older Yes.
+`process` handles it, in order: reconcile the sheet with
 `hunter_seen_roles`, record verdict events, build a CV and cover letter for
 every Yes without a package (a URL with no ATS key is checked through board
 discovery, then the page itself; unknown liveness is built and marked
@@ -154,7 +184,9 @@ Form contracts come from public endpoints, the same ones a candidate sees before
 typing anything: Ashby via `jobs.ashbyhq.com/api/non-user-graphql` (where `field`
 is a JSON scalar and must be requested bare, and introspection is disabled, so
 `apply/ashby_form.QUERY` is a captured contract), Greenhouse via
-`boards-api.greenhouse.io/.../jobs/{id}?questions=true`. Google Careers and
+`boards-api.greenhouse.io/.../jobs/{id}?questions=true`. Workday and iCIMS sit
+behind the employer's own sign-in, so the extension fills them a step at a time
+in Krish's browser (`CLAUDE.md` 3k). Google Careers and
 LinkedIn need a signed in session, so their forms are recorded as unreadable
 rather than guessed at.
 

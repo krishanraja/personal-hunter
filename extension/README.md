@@ -7,7 +7,7 @@ filled and your CV attached, for you to read and press Submit.
 ## Install, once
 
 1. Download
-   <https://github.com/krishanraja/hunter/releases/download/extension/hunter-extension.zip>
+   <https://github.com/krishanraja/personal-hunter/releases/download/extension/hunter-extension.zip>
    and extract it. Inside is a folder called `extension`.
 2. Open Chrome and go to `chrome://extensions`
 3. Turn on **Developer mode** (top right).
@@ -23,7 +23,7 @@ as you downloaded it while hunter moves on. When an application needs something
 newer than the copy you have, the bar at the top turns red and says so by
 version number. Then:
 
-1. Download <https://github.com/krishanraja/hunter/releases/download/extension/hunter-extension.zip>
+1. Download <https://github.com/krishanraja/personal-hunter/releases/download/extension/hunter-extension.zip>
 2. Extract it. Inside is a folder called `extension`, holding `manifest.json`.
 3. Copy that `extension` folder over the one Chrome already points at,
    replacing the files, and press the **reload** arrow on the Hunter card at
@@ -54,7 +54,8 @@ no link and no button in an email can ever hand you a form with your CV already
 on it.
 
 An extension can, because you installed it deliberately and it only runs on the
-two job boards listed in its manifest. It cannot see the rest of your browsing.
+five application systems listed in its manifest (Ashby, Greenhouse, Lever,
+Workday and iCIMS) and on Control Center, where the filled answers come from. It cannot see the rest of your browsing.
 
 ## The bar at the top
 

@@ -1,7 +1,10 @@
 # The door in: leaders first, roles second
 
 Status: thesis and proposed plan, written 2026-10-07 at Krish's request.
-Nothing in here is built. It is the brief for a future session.
+The first parts are built since: `src/hunter/doorin.py`, the `door-coverage`
+and `door-cards` commands, and the door-in cards in Control Center's Advisory
+lane. The rest is still the plan, and the figures below are from the day it was
+written.
 
 His words, 2026-10-07:
 

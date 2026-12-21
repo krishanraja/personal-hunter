@@ -12,6 +12,12 @@ This repository's North Star is [`docs/NORTH_STAR.md`](docs/NORTH_STAR.md): an a
 - Only Krish changes it.
 <!-- north-star:end -->
 
+**The outcome this repository is judged on:** roles that are literally the
+mission with a salary, each with a CV and letter Krish would send unedited. A
+new source, gate or model that puts no better role or package in front of Krish
+is not progress. Start from the one next step in `NOW.md`, and leave it with a
+new number or a sharper next step.
+
 Read this before changing anything. Everything in it was paid for by a real
 failure, and the failures are named so the rule is not abstract.
 
@@ -69,10 +75,10 @@ NYSE. Pay was invisible on 92 percent of roles, so the $200,000 floor never
 fired.
 
 **`tests/fixtures/krish_verdicts.json` is the answer, and it is ground truth.**
-148 roles he personally ruled on, 44 yes and 104 no. `tests/test_taste.py`
+154 roles he personally ruled on, 47 yes and 107 no. `tests/test_taste.py`
 measures the bar against them and prints the two numbers that matter: how many
 of his approvals the bar blocks, and how many of his declines. Today that is 0
-and 7.
+and 39.
 
 The rules that follow from it:
 
@@ -159,7 +165,7 @@ The rules this layer must keep:
 - **`tests/test_company_taste.py` is the ground truth**, the sibling of
   `test_taste.py`. 138 labelled companies, his 52 named targets against the
   49 he declined. Today the bar sweeps 42 of his 52 and blocks 43 of his 49,
-  and the mean score by the tier HE assigned comes out 8.2, 7.7, 6.1. The
+  and the mean score by the tier HE assigned comes out 8.2, 7.7, 6.2. The
   labels are his and the facts are the companies' own words, kept apart on
   purpose: if the tab supplied both, the test would measure his enthusiasm
   reflected back.
@@ -171,7 +177,7 @@ The rules this layer must keep:
 and every ruling he has made, quotes the posting for each answer, and returns a
 verdict and a fit. `judge_stage.py` runs it inside staging in one of three
 modes, `hunter_judge_mode`: off, shadow (judges and records, changes nothing
-he sees), gate (decides). It is in shadow until he says otherwise.
+he sees), gate (decides). It has run in gate mode since 2026-10-03.
 
 - **Measure on a window the prompt was not tuned on.** `judge-eval --dev`
   scores rulings 7 to 16 September with examples from before; the threshold is
@@ -455,7 +461,8 @@ docs/HANDOVER_LETTERS.md is the full record.
   wait, for the day his style needs a composer that does not exist yet.
 - **No API spend on letters.** The writing routine on his subscription writes
   them (`drafts.py` kind `letter`, `NO_API`, docs/ROUTINE_WRITER.md), daily at
-  12:47 London plus the Sunday and Thursday runs. An unanswered letter waits.
+  12:47 London plus the Sunday and Thursday runs. On 2026-12-21 only Thursday is
+  on (`NOW.md`). An unanswered letter waits.
   The watchdog mails him when letters have waited 36 hours with none written,
   or one role's letters fail their check 3 times (`alerts.writer_problems`).
 - **Form answers too, since 2026-10-26** (his answer: "Yes, move them").
@@ -767,7 +774,7 @@ So:
 
 The steps to give him, every time:
 
-1. Download <https://github.com/krishanraja/hunter/releases/download/extension/hunter-extension.zip>
+1. Download <https://github.com/krishanraja/personal-hunter/releases/download/extension/hunter-extension.zip>
 2. Extract it. Inside is a folder called `extension`, holding `manifest.json`
 3. Copy that `extension` folder over the one Chrome already points at and press
    the reload arrow on the Hunter card at `chrome://extensions`. Extracted
@@ -778,8 +785,8 @@ The steps to give him, every time:
 
 The zip holds five text files and no scripts, on purpose. The whole repo
 archive stopped being downloadable on 2026-09-24 when Windows Defender refused
-it, and `windows/setup.bat` copying itself into the Startup folder is the
-likely reason. Nothing executable may reach him through that link, and the
+it, and `windows/setup.bat` (since deleted) copying itself into the Startup
+folder is the likely reason. Nothing executable may reach him through that link, and the
 publishing workflow refuses to publish if anything does.
 
 ---
@@ -892,6 +899,17 @@ src/hunter/
     infobank.py       his recorded answers
   drafts.py         prose queued for the writing routine on his subscription, checked before use
   actions.py        what he pressed in Control Center, applied to the sheet by hunter
+  carry.py          roles the judge never reached, brought back to it each batch
+  screen.py         the judge's record encoded, so a plainly wrong role costs no call
+  rankscore.py      the order he reads Pipeline in, fitted to his own scores
+  router.py         which roles get a package, and what Package Status says
+  gates.py          the verification gates, canon 9.4 and the ones added since
+  archetype.py      which of his role shapes a posting is, or none
+  verdicts.py       the column A vocabulary
+  sentlink.py       a posting he sends as a link, staged
+  doorin.py         door-in cards: the leader who decides, and the warm route
+  preflight.py      are the credentials alive, before anything paid
+  doctor.py         does what is deployed match what is built
   judge.py          would he want this role: one model call, quoted, checked
   judge_stage.py    the judge inside staging: off, shadow or gate
   judge_eval.py     the judge measured against his rulings, chronologically
@@ -936,9 +954,10 @@ src/hunter/
     voicegate.py    every generated string passes this
 extension/            loaded unpacked in his Chrome. main is what he downloads
 docs/DOOR_IN.md       leaders first, roles second: the thesis and plan
+docs/history/         LOG.md and past closeout notes. Records, never current state
 docs/ONE_SYSTEM.md    the four layers, where every command lives, and the record of the move
 docs/ROUTINE_WRITER.md  the subscription routine that writes the prose, and what it may touch
-tests/                1400 tests, offline
+tests/                offline; 2618 passed on 2026-12-21
   test_taste.py       the bar, measured against his own verdicts
   test_company_taste.py          the company bar, against the companies he chose
   fixtures/krish_verdicts.json   154 roles he ruled on. Ground truth
