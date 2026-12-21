@@ -39,7 +39,7 @@ Krish himself. It only surfaces roles that are literally the mission with a sala
 ## What is next and what is waiting on Krish
 
 - Next (2026-12-21): Krish opens Pipeline and puts a 1 to 10 in K Krish Score on the top ten rows. Each 7 or more queues a letter; scored before Thursday 24 December 10:17 UTC, it is written in that run and the CV and letter build after it. Proof: `python -m hunter.run stats` shows a scored batch, and at least one package is dated after 21 December.
-- North Star check (2026-12-21): holds. The target stands and the deadline is now 15 February 2027, set under Krish's ruling of 21 December.
+- North Star check (2026-12-21): holds.
 
 Holds, each with its way out:
 
