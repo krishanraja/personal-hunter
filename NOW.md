@@ -24,7 +24,7 @@ Krish himself. It only surfaces roles that are literally the mission with a sala
 
 ## Where it is right now (as of 2026-12-21)
 
-<!-- north-star-state {"week_of": "2026-12-21", "week_target": 10, "current": null, "current_as_of": null, "current_source": null, "urgency": 4, "urgency_reason": "not measured, and its deadline has passed"} --> **North Star number: U4, far behind.** Roles a week that are literally the mission with a salary, each packaged to pass the presentation bar first time: not measured, and its deadline has passed. The target was 10 by 16 November 2026, and nothing in this repository counts it yet.
+<!-- north-star-state {"week_of": "2026-12-21", "week_target": 2, "current": null, "current_as_of": null, "current_source": null, "urgency": 4, "urgency_reason": "not measured yet"} --> **North Star number: U4, far behind.** Roles a week that are literally the mission with a salary, each packaged to pass the presentation bar first time: not measured. The 16 November 2026 deadline was missed. New ladder: 2 in the week of 4 January 2027, 10 by 15 February 2027. Nothing in this repository counts it yet.
 
 - Lifecycle: live. Hunter is finding roles and nothing is being built from them: 88 roles staged in the nine batches from 22 November to 20 December, none scored, and no package since 20 November (counts from `hunter_seen_roles` and `hunter_krish_ratings`, read 21 December).
 - The gap is one step wide. A package builds when a role scores 7 or more in K Krish Score, and the last score was on 19 November.
@@ -39,7 +39,7 @@ Krish himself. It only surfaces roles that are literally the mission with a sala
 ## What is next and what is waiting on Krish
 
 - Next (2026-12-21): Krish opens Pipeline and puts a 1 to 10 in K Krish Score on the top ten rows. Each 7 or more queues a letter; scored before Thursday 24 December 10:17 UTC, it is written in that run and the CV and letter build after it. Proof: `python -m hunter.run stats` shows a scored batch, and at least one package is dated after 21 December.
-- North Star check (2026-12-21): recalibration proposed. The deadline passed with no reading, and "literally the mission" has no recorded test. Proposed measure for Krish to accept or change: roles a week scored 7 or more whose package passes every gate on its first build. Krish sets the new deadline.
+- North Star check (2026-12-21): holds. The target stands and the deadline is now 15 February 2027, set under Krish's ruling of 21 December.
 
 Holds, each with its way out:
 
