@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+import traceback
 
 ENV = "HUNTER_PUBLIC_LOG"
 _START, _END, _OPEN = "\x02", "\x03", "\x05"
@@ -80,3 +81,12 @@ def say(text="") -> None:
 def say_open(text) -> None:
     """say(), for an indented line that carries counts and no name."""
     say(open_line(text))
+
+
+def crash(kind, _error, tb) -> None:
+    """What a run that dies prints: where, and the class. The error's own words
+    are left out, because they are where a role, a link or a database row is."""
+    print("hunter stopped on an error it does not handle:", flush=True)
+    for f in traceback.extract_tb(tb):
+        print(f"  {os.path.basename(f.filename)}:{f.lineno} in {f.name}", flush=True)
+    print(f"{kind.__name__} (its words are kept out of this public log)", flush=True)

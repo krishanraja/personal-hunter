@@ -1,17 +1,17 @@
 """A month went by with a green run every hour, a dead paid source, an empty
 board, no role scored and no package built. Each of these is one of the ways
 that is now said."""
+import ast
 import datetime
 import os
 import re
 import pathlib
 import subprocess
-import sys
 
 import pytest
 import requests
 
-from hunter import alerts, northstar, preflight
+from hunter import alerts, dispatch, northstar, preflight
 from hunter import run as R
 from hunter.apply import confirmations
 
@@ -179,6 +179,28 @@ def test_a_failing_run_is_told_at_once_and_once(monkeypatch):
     assert alerts.send_trouble(None)["sent"] is False and len(sent) == 1
 
 
+def test_every_email_hunter_can_send_is_one_the_contract_names():
+    """CLAUDE.md 5b says which mail the daily limit holds and which it does not.
+    A new way to write to him is added there, and here, or it is not added."""
+    src = pathlib.Path(alerts.__file__).parent
+    found = set()
+    for f in src.rglob("*.py"):
+        for fn in ast.walk(ast.parse(f.read_text())):
+            if isinstance(fn, ast.FunctionDef) and any(
+                    isinstance(c, ast.Call)
+                    and ast.unparse(c.func).split(".")[-1] == "send_email"
+                    for c in ast.walk(fn)):
+                found.add(fn.name)
+    assert found == {
+        "send_trouble",             # the one a day, and what stops hunter
+        "send_review_ready",        # a batch landed; it is that day's email
+        "cmd_approvals", "send_apply_by_hand",      # a role he prepares
+        "send_applied_receipt", "send_applied_digest",  # what he sent
+        "send_send_failed",         # nothing calls it since hunter stopped pressing
+        "cmd_simulate",             # by hand only
+    }, "facts.py is handed send_email and writes about a line for a letter"
+
+
 def test_the_drive_sweep_mails_nobody():
     from hunter import drivemap
     assert "send_email" not in pathlib.Path(drivemap.__file__).read_text()
@@ -286,17 +308,17 @@ def test_only_the_first_build_of_a_role_is_recorded(monkeypatch):
 def test_a_link_with_an_ampersand_reaches_hunter_whole(tmp_path):
     yml = (ROOT / ".github/workflows/hunter.yml").read_text()
     step = yml.split("- name: Run hunter\n", 1)[1].split("\n\n", 1)[0]
-    assert "${{ steps.cmd.outputs.args }}" not in step.split("run: |", 1)[1]
+    assert "${{" not in step and "env:" not in step, "GitHub prints both in public"
     script = "\n".join(line[10:] for line in step.split("run: |\n", 1)[1].splitlines())
+    words = dispatch.argv_of("workflow_dispatch", {"inputs": {
+        "command": "stage-sent", "extra": "https://x.example/job?a=1&b=$(id) --apply"}})
+    (tmp_path / dispatch.ARGV).write_bytes(b"".join(w.encode() + b"\0" for w in words))
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    # python as the step calls it: the splitter runs, hunter only echoes argv.
-    (bin_ / "python").write_text(
-        '#!/bin/bash\nif [ "$1" = "-u" ]; then shift 3; printf "[%s]" "$@"; '
-        f'else exec {sys.executable} "$@"; fi\n')
+    # python as the step calls it: hunter only echoes argv.
+    (bin_ / "python").write_text('#!/bin/bash\nshift 3; printf "[%s]" "$@"\n')
     (bin_ / "python").chmod(0o755)
     out = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", script], capture_output=True, text=True,
-        env={"PATH": f"{bin_}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path),
-             "ARGS": "stage-sent https://x.example/job?a=1&b=$(id) --apply"})
+        env={"PATH": f"{bin_}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)})
     assert out.stdout == "[stage-sent][https://x.example/job?a=1&b=$(id)][--apply]", out.stderr

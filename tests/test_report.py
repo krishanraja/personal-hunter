@@ -146,12 +146,15 @@ def test_the_hourly_job_reads_approval_replies():
     assert "drain" in drain[0].get("if", "")
 
 
-def _picked_args(**env):
-    """Run the workflow's own 'Pick the command' script and read back the args it
-    writes, rather than trusting a copy of the logic written here."""
+def _picked(event_name, **event):
+    """Run the workflow's own 'Pick the command' script on an event file and read
+    back the args output it writes, the words hunter gets, and what it printed,
+    rather than trusting a copy of the logic written here."""
+    import json
     import os
     import pathlib
     import subprocess
+    import sys
     import tempfile
 
     import yaml
@@ -159,17 +162,25 @@ def _picked_args(**env):
         (pathlib.Path(__file__).parent.parent / ".github/workflows/hunter.yml").read_text())
     step = [s for s in wf["jobs"]["hunter"]["steps"]
             if s.get("name") == "Pick the command"][0]
+    assert "env" not in step, "GitHub prints a step's environment in the public log"
     with tempfile.TemporaryDirectory() as tmp:
-        out = os.path.join(tmp, "github_output")
-        open(out, "w").close()
-        subprocess.run(["bash", "-e", "-c", step["run"]], check=True,
-                       env={**os.environ, "GITHUB_OUTPUT": out, **env},
-                       capture_output=True)
-        written = pathlib.Path(out).read_text()
-    for line in written.splitlines():
-        if line.startswith("args="):
-            return line[len("args="):]
-    raise AssertionError(f"the picker wrote no args: {written!r}")
+        t = pathlib.Path(tmp)
+        (t / "event.json").write_text(json.dumps(event))
+        got = subprocess.run(
+            ["bash", "-e", "-c", step["run"].replace("python ", f"{sys.executable} ")],
+            capture_output=True, text=True,
+            env={**os.environ, "GITHUB_OUTPUT": str(t / "out"), "RUNNER_TEMP": tmp,
+                 "GITHUB_EVENT_NAME": event_name,
+                 "GITHUB_EVENT_PATH": str(t / "event.json")})
+        if got.returncode:
+            return None, None, got.stdout + got.stderr
+        [line] = (t / "out").read_text().splitlines()
+        words = (t / "argv").read_bytes().decode().split("\0")[:-1]
+        return line.removeprefix("args="), words, got.stdout + got.stderr
+
+
+def _hand(command, extra=""):
+    return _picked("workflow_dispatch", inputs={"command": command, "extra": extra})
 
 
 def test_a_hand_dispatched_drain_still_writes_his_submissions_to_the_sheet():
@@ -181,9 +192,9 @@ def test_a_hand_dispatched_drain_still_writes_his_submissions_to_the_sheet():
     import pathlib
     import yaml
 
-    args = _picked_args(EVENT="workflow_dispatch", INPUT_COMMAND="drain",
-                        INPUT_EXTRA="", SCHEDULE="", ACTION="", COMMAND_ID="")
-    assert args == "drain", f"dispatching drain produced {args!r}"
+    for extra in ("", " "):
+        args, words, _ = _hand("drain", extra)
+        assert args == "drain" and words == ["drain"], f"dispatching drain produced {args!r}"
 
     wf = yaml.safe_load(
         (pathlib.Path(__file__).parent.parent / ".github/workflows/hunter.yml").read_text())
@@ -194,8 +205,45 @@ def test_a_hand_dispatched_drain_still_writes_his_submissions_to_the_sheet():
 
 
 def test_an_extra_argument_still_reaches_the_command():
-    """The separator may not be dropped along with the trailing space."""
-    args = _picked_args(EVENT="workflow_dispatch", INPUT_COMMAND="drain",
-                        INPUT_EXTRA="--id 42", SCHEDULE="", ACTION="",
-                        COMMAND_ID="")
-    assert args == "drain --id 42"
+    """And a drain of one command is not the hourly drain."""
+    args, words, _ = _hand("drain", "--id 42")
+    assert words == ["drain", "--id", "42"] and args != "drain"
+
+
+def test_the_clock_and_the_buttons_still_pick_what_they_did():
+    assert _picked("schedule", schedule="13 */6 * * *")[:2] == ("drain", ["drain"])
+    assert _picked("repository_dispatch", action="hunter-drain",
+                   client_payload={})[:2] == ("drain", ["drain"])
+    assert _picked("repository_dispatch", action="hunter-source")[1] == ["source"]
+    args, words, _ = _picked("repository_dispatch", action="hunter-process",
+                             client_payload={"command_id": "7f3a"})
+    assert words == ["drain", "--id", "7f3a"] and args != "drain"
+    assert _picked("push")[1] is None, "an event with no command runs nothing"
+
+
+def test_what_is_typed_at_dispatch_never_reaches_the_public_log():
+    """Three runs before 2026-12-22 print a role id or a job link: the step's
+    environment and its own 'running:' line both carried the words."""
+    for command, extra, secret in (
+            ("retire", "--job-id quillfield:head-of-widgets,quillfield:vp --apply", "quillfield"),
+            ("stage-sent", "https://jobs.example.com/q?a=1&b=2 --company 'Quill Field'", "Quill"),
+            ("stage-sent", "https://jobs.example.com/q?a=1&b=2", "example.com"),
+            ("retire", "--job-id 'quillfield:never closed", "quillfield")):
+        args, words, log = _hand(command, extra)
+        open_ = "\n".join(x for x in log.splitlines() if not x.startswith("::add-mask::"))
+        assert secret not in open_ and secret not in (args or ""), open_
+        if words:
+            assert secret in " ".join(words), "hunter itself still gets it whole"
+            assert secret in log, "and it is registered as a mask"
+    args, _, log = _hand("retire", "--job-id a:b,c:d --apply")
+    assert args == "retire --job-id --apply (+1 value(s) kept out of this public log)"
+    assert "::add-mask::a:b\n" in log and "::add-mask::a%253Ab\n" in log
+
+
+def test_no_workflow_prints_what_was_typed():
+    """An expression or an environment variable is printed by GitHub itself."""
+    import pathlib
+    for f in (pathlib.Path(__file__).parent.parent / ".github/workflows").glob("*.yml"):
+        body = "\n".join(x for x in f.read_text().splitlines() if not x.lstrip().startswith("#"))
+        for word in ("inputs.", "client_payload", "github.event", "outputs.args }}"):
+            assert "${{ " + word not in body and word + " }}" not in body, f"{f.name}: {word}"

@@ -640,7 +640,7 @@ def test_the_reply_drain_prints_neither_the_token_nor_his_words(monkeypatch, cap
     monkeypatch.setattr(approval, "get_row", lambda cfg, token: {"job_id": "zentrox:a"})
     monkeypatch.setattr(inbox, "classify",
                         lambda r, row, cfg=None: ("amend", "Invented Zorbic words: lead on partners."))
-    monkeypatch.setattr(run_mod, "report_stalled_approvals", lambda cfg, apply=False: [])
+    monkeypatch.setattr(run_mod, "report_stalled_approvals", lambda cfg: [])
     assert run_mod.cmd_approvals_drain(apply=False) == 0
     out = capsys.readouterr().out
     assert "AMEND" in out and "zentrox:a" in out and "characters of feedback" in out

@@ -19,6 +19,7 @@ import datetime
 import uuid
 
 from .config import Config, db_get, db_insert, db_patch
+from .publiclog import say
 
 AGENT_ID = "hunter"
 WORKFLOW_ID = "hunter-run"
@@ -61,18 +62,18 @@ def report_run(cfg: Config, *, started_at: datetime.datetime, ok: bool,
                          if counts.get(k) is not None},
         }])
     except Exception as e:
-        print(f"run reporting failed (workflow_runs): {e.__class__.__name__}: {e}")
+        say(f"run reporting failed (workflow_runs): {e.__class__.__name__}: {e}")
 
     try:
         _sync_alerts(cfg, ok=ok, recorded=recorded, staged=staged, error=error)
     except Exception as e:
-        print(f"run reporting failed (silent_failures): {e.__class__.__name__}: {e}")
+        say(f"run reporting failed (silent_failures): {e.__class__.__name__}: {e}")
 
     try:
         db_patch(cfg, "agents", {"id": AGENT_ID},
                  {"last_run": _now(), "last_output": summary_line[:500]})
     except Exception as e:
-        print(f"run reporting failed (agents): {e.__class__.__name__}: {e}")
+        say(f"run reporting failed (agents): {e.__class__.__name__}: {e}")
 
 
 def _open_alerts(cfg: Config) -> list[dict]:

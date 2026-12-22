@@ -92,7 +92,8 @@ Supabase `system_config` at run time.
 - A Control Center button arrives as a `repository_dispatch` (`hunter-run`,
   `hunter-process`, `hunter-source`, `hunter-packages`) carrying the
   `hunter_commands` id and runs within a minute.
-- `workflow_dispatch` runs any command by hand.
+- `workflow_dispatch` runs any command by hand. What you type in the extra box is
+  kept out of the public log; only the command and its flags are printed.
 - One job at a time (`concurrency: hunter`), so two runs never touch the
   sheet together.
 

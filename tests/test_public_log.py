@@ -136,3 +136,15 @@ def test_no_line_the_log_shows_carries_a_bare_name():
 def test_run_py_has_no_other_way_to_print():
     body = (SRC / "run.py").read_text().split("\nTODAY = lambda", 1)[1]
     assert not re.search(r"(?<![\w.])print\(", body)
+
+
+def test_a_run_that_dies_says_where_and_never_what(capsys):
+    try:
+        raise ValueError("no row for Quillfield Head of Widgets")
+    except ValueError as e:
+        P.crash(type(e), e, e.__traceback__)
+    log = capsys.readouterr().out
+    assert "ValueError" in log and "test_public_log.py:" in log
+    for name in NAMES:
+        assert name not in log
+    assert "sys.excepthook = publiclog.crash" in (SRC / "run.py").read_text()

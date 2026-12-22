@@ -179,10 +179,10 @@ def _iso(hours_ago):
 def ledger(monkeypatch):
     rows = {"data": []}
     mail = []
-    monkeypatch.setattr(R, "db_get",
+    monkeypatch.setattr(R.alerts, "db_get",
                         lambda cfg, table, params: [
                             r for r in rows["data"]
-                            if r["state"] == params["state"].split("eq.")[-1]])
+                            if r["state"] in params["state"][4:-1].split(",")])
     import hunter.notify as N
     monkeypatch.setattr(N, "send_email",
                         lambda cfg, subject, html, **kw: mail.append(subject))
@@ -196,16 +196,47 @@ def test_an_approval_nobody_acted_on_is_named(ledger):
     rows, mail = ledger
     rows["data"] = [{"token": "harvey:x", "company": "Harvey", "role": "Head of GTM",
                      "state": _ap.APPROVED, "decided_at": _iso(5), "sent_at": _iso(6)}]
-    stuck = R.report_stalled_approvals(None, apply=True)
+    stuck = R.report_stalled_approvals(None)
     assert len(stuck) == 1 and "Harvey" in stuck[0]
-    assert mail and mail[0].startswith("Stalled: 1")
+    [p] = R.alerts.stuck_approval_problems(None)
+    assert "Harvey" in p["detail"] and "Harvey" not in p["public"]
+    assert "harvey:x" not in str(p), "the token is half of the open link"
+    assert mail == [], "the hourly step says it; only the watchdog mails"
+
+
+def test_one_stuck_approval_is_one_email_and_waits_for_a_free_day(ledger, monkeypatch):
+    """It ran every hour with no record of having sent, so one stuck approval
+    would have mailed him twenty-four times a day."""
+    from test_alerts import FakeDb, _runs
+    rows, mail = ledger
+    a = {"token": "harvey:x", "company": "Harvey", "role": "Head of GTM",
+         "state": _ap.APPROVED, "decided_at": _iso(5), "sent_at": _iso(6)}
+    fake = FakeDb(tables={"workflow_runs": [_runs()], "hunter_application_approvals": [a]})
+    monkeypatch.setattr(R.alerts, "db_get", fake.get)
+    monkeypatch.setattr(R.alerts, "db_insert", lambda cfg, table, rs, **k: fake.sent.extend(
+        (r["kind"], r["fingerprint"]) for r in rs))
+    monkeypatch.setattr(R.alerts, "db_delete", lambda *x, **k: None)
+    monkeypatch.setattr(R.alerts.notify, "send_email",
+                        lambda cfg, subject, *x, **k: mail.append(subject) or {"sent": True})
+    R.alerts.mailed_today(None, mark=True)
+    assert R.alerts.send_trouble(None)["sent"] is False and mail == []
+    fake.sent.clear()
+    for _hour in range(3):
+        R.alerts.send_trouble(None)
+    assert mail == ["hunter needs you: approved, and not sent"]
+    # The next day it still stands: already told. A second one is new.
+    fake.sent = [s for s in fake.sent if not s[1].startswith(R.alerts.DAY_PREFIX)]
+    assert R.alerts.send_trouble(None)["sent"] is False and len(mail) == 1
+    fake.tables["hunter_application_approvals"].append({**a, "token": "other:y"})
+    assert R.alerts.send_trouble(None)["problems"] == 1 and len(mail) == 2
 
 
 def test_a_fresh_approval_is_not_an_alarm(ledger):
     rows, mail = ledger
     rows["data"] = [{"token": "harvey:x", "company": "Harvey", "role": "Head of GTM",
                      "state": _ap.APPROVED, "decided_at": _iso(0), "sent_at": _iso(1)}]
-    assert R.report_stalled_approvals(None, apply=True) == []
+    assert R.report_stalled_approvals(None) == []
+    assert R.alerts.stuck_approval_problems(None) == []
     assert mail == []
 
 
@@ -214,7 +245,8 @@ def test_waiting_on_krish_is_not_a_fault(ledger):
     rows, mail = ledger
     rows["data"] = [{"token": "harvey:x", "company": "Harvey", "role": "Head of GTM",
                      "state": _ap.AWAITING, "decided_at": None, "sent_at": _iso(72)}]
-    assert R.report_stalled_approvals(None, apply=True) == []
+    assert R.report_stalled_approvals(None) == []
+    assert R.alerts.stuck_approval_problems(None) == []
     assert mail == []
 
 

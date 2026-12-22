@@ -34,7 +34,7 @@ on:
                   door-coverage, door-cards, drafts, actions, facts, letter-master, cv-master,
                   build-preview, doc-edits, bank-seed, drive-map, drive-sweep, stage-sent]
       extra:
-        description: "extra arguments, for example --max 2 or --apply"
+        description: "extra arguments, for example --max 2 or --apply. Kept out of the public log"
         type: string
         default: ""
 
@@ -64,49 +64,19 @@ jobs:
       # minute for it.
       - run: pip install -e ".[browser]"
       - run: python -m playwright install --with-deps chromium
+      # Read from the event file, never handed over as an environment variable
+      # or an expression: GitHub prints both here, in public, and a dispatch by
+      # hand names a role or carries a job link (src/hunter/dispatch.py). Its
+      # args output is the command and its flags, and is exactly "drain" only
+      # for the plain hourly drain, which the steps below are gated on.
       - name: Pick the command
         id: cmd
-        env:
-          EVENT: ${{ github.event_name }}
-          SCHEDULE: ${{ github.event.schedule }}
-          ACTION: ${{ github.event.action }}
-          COMMAND_ID: ${{ github.event.client_payload.command_id }}
-          INPUT_COMMAND: ${{ inputs.command }}
-          INPUT_EXTRA: ${{ inputs.extra }}
-        run: |
-          SKIP=""
-          if [ "$EVENT" = "schedule" ]; then
-            # Every scheduled tick is a drain. The drain decides for itself
-            # whether a full run is owed (schedule.py).
-            ARGS="drain"
-          elif [ "$EVENT" = "repository_dispatch" ]; then
-            if [ -n "$COMMAND_ID" ]; then ARGS="drain --id $COMMAND_ID"; else ARGS="${ACTION#hunter-}"; fi
-          else
-            # No extra means no separator. "drain " with a trailing space is not
-            # equal to "drain", and every step below that writes his submissions
-            # to the sheet is gated on exactly that string, so a hand dispatch of
-            # drain ran the command and silently skipped all four of them.
-            ARGS="$INPUT_COMMAND${INPUT_EXTRA:+ $INPUT_EXTRA}"
-          fi
-          echo "args=$ARGS" >> "$GITHUB_OUTPUT"
-          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
-          if [ -n "$SKIP" ]; then
-            echo "skipping: $SKIP"
-          else
-            echo "running: python -u -m hunter.run $ARGS"
-          fi
+        run: python -m hunter.dispatch
       - name: Run hunter
-        if: steps.cmd.outputs.skip == ''
-        # Through the environment and split as a shell would split words, never
-        # pasted into the script: a job link with an & in it cut the command in
-        # two, and anything after the & ran as a command of its own.
-        env:
-          ARGS: ${{ steps.cmd.outputs.args }}
+        # The words arrive in a file, already split, never pasted into the
+        # script: a job link with an & in it cut the command in two, and
+        # anything after the & ran as a command of its own.
         run: |
-          python - > "$RUNNER_TEMP/argv" <<'PY'
-          import os, shlex, sys
-          sys.stdout.write("".join(a + "\0" for a in shlex.split(os.environ["ARGS"])))
-          PY
           mapfile -d '' -t argv < "$RUNNER_TEMP/argv"
           python -u -m hunter.run "${argv[@]}"
 
