@@ -773,7 +773,8 @@ built. Every run was green and the watchdog said nothing was new.
   (`alerts.stall_problems`), once a week, naming the three to score first.
 - **What hunter raises by itself is one email a day** (`alerts.send_trouble`):
   problems, reminders, an application approved and not sent. What stops hunter
-  itself (`alerts.URGENT`) goes at once, and once per failure.
+  itself (`alerts.URGENT`) goes at once, and once per failure. It is marked as
+  told only when the email went; one that did not is tried again on the next run.
 - **Mail about a step of his is not held.** The review email, when a batch
   lands (it counts as that day's email); Apply or Apply by hand, one per role
   he prepares; the Submitted receipt, one per pass however many roles; and the

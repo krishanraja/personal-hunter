@@ -309,9 +309,12 @@ def send_review_ready(cfg: Config, rows, staged: int, *,
     subject, body, text = review_email(rows, staged, state=dict(st, skipped=skipped),
                                        notes=notes, batches=batches, act_url=hunt_url(cfg))
     out = notify.send_email(cfg, subject, body, text=text)
+    if not out.get("sent"):
+        # Nothing reached him, so nothing is marked: the next run tries again.
+        return {"sent": False, "reason": UNSENT, "subject": subject, **st}
     mark_sent(cfg, REVIEW_READY, fp, {"staged": staged, **st})
     mailed_today(cfg, mark=True)
-    return {"sent": bool(out.get("sent")), "subject": subject, **st}
+    return {"sent": True, "subject": subject, **st}
 
 
 # ---------- something is wrong ----------
@@ -419,6 +422,9 @@ URGENT = frozenset({COLUMNS_CHANGED, APPLIED_CHANGED, CANON_DISAGREES, SHEET_UNO
                     "runs are failing", "no runs on record", "the schedule has stopped",
                     "a batch could not run"})
 DAY_PREFIX = "mailed:"
+# The mark for the one failed workflow_runs row a condition gets.
+RUN_ROW = ":run-row"
+UNSENT = "the email did not go, so it is tried again on the next run"
 
 
 def mailed_today(cfg: Config, *, mark: bool = False) -> bool:
@@ -846,11 +852,16 @@ def send_trouble(cfg: Config, *, force: bool = False, sheet=None,
     # gets one failed workflow_runs row, the first time it is seen, so
     # Control Center's banner shows it too. Once, not hourly: report.py keeps
     # one row per run and never a heartbeat.
+    # Its own mark, because the email below may not go: an unsent email is tried
+    # again every hour, and the row must not be. The mark carries the condition's
+    # prefix, so forget_cleared forgets both together.
     for p in new:
-        if p.get("record_run"):
+        recorded = p["fingerprint"] + RUN_ROW
+        if p.get("record_run") and not already_sent(cfg, TROUBLE, recorded):
             from .report import report_run
             report_run(cfg, started_at=_now(), ok=False, counts={}, spend_usd=0.0,
                        summary_line=p["kind"], error=p["detail"])
+            mark_sent(cfg, TROUBLE, recorded, {"kind": p["kind"]})
     if not force and not any(p["kind"] in URGENT for p in fresh) and mailed_today(cfg):
         return {"sent": False, "problems": len(problems),
                 "reason": f"{len(fresh)} to tell him, held until tomorrow: hunter has "
@@ -859,8 +870,12 @@ def send_trouble(cfg: Config, *, force: bool = False, sheet=None,
     fresh = sorted(fresh, key=lambda p: p["kind"] not in URGENT)
     subject, body, text = trouble_email(fresh)
     out = notify.send_email(cfg, subject, body, text=text)
+    if not out.get("sent"):
+        # Marking these as told would silence them for good: an approval that
+        # was never sent carries a fingerprint that does not change.
+        return {"sent": False, "problems": len(problems), "reason": UNSENT}
     for p in fresh:
         mark_sent(cfg, TROUBLE, p["fingerprint"], {"kind": p["kind"]})
     mailed_today(cfg, mark=True)
-    return {"sent": bool(out.get("sent")), "problems": len(fresh),
+    return {"sent": True, "problems": len(fresh),
             "kinds": [p["kind"] for p in fresh]}
