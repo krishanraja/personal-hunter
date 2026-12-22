@@ -2,7 +2,7 @@
 repo: krishanraja/personal-hunter
 product: Hunter
 as_of: 2026-12-22
-head: e17a116
+head: 795146f
 lifecycle: live
 production_url: none
 state_doc: README.md
@@ -35,7 +35,7 @@ Krish himself. It only surfaces roles that are literally the mission with a sala
 
 ## What changed recently
 
-- 2026-12-22 **A month of silence is now an alarm.** A dead paid source, an unreadable board, two weeks with no package and a week with no score each reach Krish by name, at most one email a day. The a16z board reads again (it had moved to new ids and read 0 jobs since 26 November), every reply in the last 120 days is read rather than the newest 200, one bad Applied date no longer stops the applied sync, and every line of the Actions log now goes through one counts-only door (`publiclog.py`).
+- 2026-12-22 **A month of silence is now an alarm.** A dead paid source, an unreadable board, two weeks with no package and a week with no score each reach Krish by name, inside one email a day for what hunter raises itself. The a16z board reads again (it had moved to new ids and read 0 jobs since 26 November), every reply in the last 120 days is read rather than the newest 200, one bad Applied date no longer stops the applied sync, and every line of the Actions log now goes through one counts-only door (`publiclog.py`), and what is typed at a hand dispatch no longer reaches it (`dispatch.py`).
 - 2026-12-21 **The documents match the running system again.** The README described a schedule, a loop and a company list of gates that changed in October; it now leads with the score that builds a package. Older entries moved to `docs/history/LOG.md`.
 
 ## What is next and what is waiting on Krish
@@ -46,7 +46,7 @@ Krish himself. It only surfaces roles that are literally the mission with a sala
 Holds, each with its way out:
 
 - The LinkedIn sweep. Way out: Krish makes a new Apify token and puts it in system_config as `hunter_apify_token`. Proof: preflight says "Apify answers to the token" in the next batch.
-- One email per role he prepares (issue 70). The stray file report is gone and everything else is held to one email a day. The Apply email still goes per role, because it carries the documents and the note to a person. Way out: Krish says whether those should move into a daily digest too.
+- One email per role he prepares (issue 70). The stray file report is gone, and every problem or reminder hunter raises itself is held to one email a day. Mail about a step of his still goes when it happens: the review email, the Submitted receipt, a letter line it needs, and the Apply email per role, because that one carries the documents and the note to a person. Way out: Krish says whether those should move into a daily digest too.
 - The writing routine's Sunday and daily tasks are off, so letters and form answers wait up to a week, and Sunday's cases go to the API, where 8 of the 15 asked for on 6 and 13 December failed their check. Way out: Krish switches "hunter writer, daily letters" and "hunter writer, Sunday" back on in Claude's scheduled tasks, or says Thursday alone is enough.
 - Nine case requests from 20 December are queued. Way out: none needed before 22 December, when they are 48 hours old and the API writes them.
 - A live Workday or iCIMS fill is unproved. Way out: Krish opens one from its Apply email on extension 1.7.0 and says what stayed blank.

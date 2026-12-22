@@ -351,7 +351,9 @@ about 0: what reached him was ordered no better than chance.
   print in `run.py` is `say`, the workflow sets `HUNTER_PUBLIC_LOG`, and there
   an indented line is counted, a name in `private()` is dropped and a role id,
   link or address is masked. Mark a name when you print one;
-  `tests/test_public_log.py` fails on a bare one.
+  `tests/test_public_log.py` fails on a bare one. What is typed at dispatch is
+  read from the event file (`dispatch.py`), because GitHub prints a step's
+  environment; a run that dies prints where and the class, never the words.
 - **The repo is public.** No reaction text and no real company beside one of
   his scores in any repo file, fixture, test or log line. Counts only.
   `approvals` prints counts and neutral outcomes on every path, never the
@@ -769,8 +771,14 @@ built. Every run was green and the watchdog said nothing was new.
   free read of the account.
 - **Nothing scored in 7 days or built in 14, with roles waiting, is an alarm**
   (`alerts.stall_problems`), once a week, naming the three to score first.
-- **One email a day**, except for what stops hunter itself (`alerts.URGENT`),
-  which goes at once and once per failure.
+- **What hunter raises by itself is one email a day** (`alerts.send_trouble`):
+  problems, reminders, an application approved and not sent. What stops hunter
+  itself (`alerts.URGENT`) goes at once, and once per failure.
+- **Mail about a step of his is not held.** The review email, when a batch
+  lands (it counts as that day's email); Apply or Apply by hand, one per role
+  he prepares; the Submitted receipt, one per pass however many roles; and the
+  letter line hunter asks him for (`facts.py`). Whether Apply joins a daily
+  digest is his (issue 70). `test_silent_stall.py` fails on an email not listed.
 - **`northstar.py` counts the North Star number** and `stats` prints it. How a
   first build ended is recorded as it happens, because the build that passes
   writes over the refusal before it. No record is "not measured", never zero.
@@ -954,6 +962,7 @@ src/hunter/
   targets.py        his Target Companies tab, read as policy and written back
   northstar.py      the North Star number, counted from first builds and his scores
   publiclog.py      what a run may say in a log anyone can read
+  dispatch.py       which command a workflow run was asked for, its words kept out of the log
   batchstats.py     accept rate per batch. The number nobody was watching
   ratings.py        his Krish Score and Reaction, recorded per role, never read as verdicts
   leave.py          what leaves Pipeline for Applied on his score, and what comes back

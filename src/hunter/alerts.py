@@ -53,6 +53,9 @@ STALL_DAYS = 8
 # An approval he has not answered. Two days is generous for a role that is live
 # now and gone in a fortnight.
 APPROVAL_DAYS = 2
+# An application he approved, which he opens and sends himself. Past this it is
+# said, once.
+STUCK_HOURS = 2
 # The letter writer (drafts.py, kind "letter"): his ruling 2026-10-15 was no
 # API spend on letters, so an unanswered letter waits, and every package he
 # scored waits with it. The routine runs daily at 12:47 London on his
@@ -410,7 +413,8 @@ SOURCE_PREFIX = "source:"
 # What stops hunter itself, and is told at once. Everything else is a thing to
 # do or to know, and waits for a day with no other mail from hunter in it (his
 # agreement 2026-11-24, issue 70: one email a day at most, and a failing run
-# at once but only once).
+# at once but only once). This is about what hunter raises by itself; which mail
+# about a step of his is not held is listed in CLAUDE.md 5b.
 URGENT = frozenset({COLUMNS_CHANGED, APPLIED_CHANGED, CANON_DISAGREES, SHEET_UNOPENED,
                     "runs are failing", "no runs on record", "the schedule has stopped",
                     "a batch could not run"})
@@ -455,6 +459,36 @@ def failed_sources(runs: list[dict]) -> list[str]:
         return []
     first, second = ((b["metadata"].get("sources_failed") or []) for b in batches)
     return [s for s in first if s in second]
+
+
+def decided_at(row: dict) -> str:
+    return str(row.get("decided_at") or row.get("sent_at") or "")
+
+
+def stalled_approvals(cfg: Config) -> list[dict]:
+    """The applications he approved more than STUCK_HOURS ago that nothing has
+    recorded as sent. An approval he has not answered is not one of these."""
+    states = ("approved", "amending")
+    rows = db_get(cfg, "hunter_application_approvals", {
+        "select": "token,company,role,state,decided_at,sent_at",
+        "state": f"in.({','.join(states)})", "order": "sent_at.asc", "limit": "100"})
+    # An age that cannot be read is stuck: unknown is not recent.
+    return [r for r in rows if r.get("state") in states
+            and ((age := _age_days(decided_at(r))) is None or age * 24 > STUCK_HOURS)]
+
+
+def stuck_approval_problems(cfg: Config) -> list[dict]:
+    """One each, so a second approval that sticks is new and the first is not
+    told again. The token is half of the open link, so it is only ever hashed."""
+    return [{"kind": "approved, and not sent",
+             "fingerprint": "approved-unsent:" + _digest([r.get("token"), decided_at(r)]),
+             "public": "1 approved application not recorded as sent",
+             "detail": f"You approved {r.get('company')} {r.get('role')} on "
+                       f"{decided_at(r)[:10] or 'a date hunter did not keep'} and it is not "
+                       f"recorded as sent. Open the filled form from Control Center or its "
+                       f"Apply email. If you sent it, type Applied in column A of its "
+                       f"Pipeline row; hunter moves it within the hour."}
+            for r in stalled_approvals(cfg)]
 
 
 def stall_problems(cfg: Config, sheet=None) -> list[dict]:
@@ -649,6 +683,8 @@ def trouble_checks(cfg: Config, sheet=None, *, observed: dict | None = None,
                               f"{APPROVAL_DAYS} days",
                     "detail": f"{len(old)} filled application(s) have been waiting "
                               f"more than {APPROVAL_DAYS} days: {names}"})
+
+    out.extend(stuck_approval_problems(cfg))
 
     try:
         out.extend(writer_problems(cfg))

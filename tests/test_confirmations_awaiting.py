@@ -72,3 +72,23 @@ def test_two_open_roles_at_one_company_close_neither_on_one_receipt(wired):
                lambda cfg: [receipt("Harvey", "Tue, 22 Sep 2026 10:00:00 +0000")])
     R.cmd_confirmations(apply=True)
     assert closed == []
+
+
+def test_several_receipts_in_one_pass_are_one_email(wired):
+    """"you dont need to send tons and tons of emails for every single
+    application complete": the digest close-submitted sends, here too."""
+    rows, closed, mp = wired
+    took, digests = [], []
+    mp.setattr(R, "record_applied", lambda *a, receipt, **k: took.append(receipt) or True)
+    mp.setattr(R, "send_applied_digest", lambda cfg, r, **k: digests.append(r))
+    sent = "2026-09-20T10:00:00+00:00"
+    rows[approval.AWAITING] = [awaiting("a1", "Harvey", sent), awaiting("b1", "OpenRouter", sent)]
+    mails = [dict(receipt(c, "Tue, 22 Sep 2026 10:00:00 +0000"), message_id=c)
+             for c in ("Harvey", "OpenRouter")]
+    mp.setattr(confirmations, "fetch", lambda cfg: mails)
+    R.cmd_confirmations(apply=True)
+    assert took == [False, False] and len(digests) == 1 and len(digests[0]) == 2
+    # One alone still gets the receipt that quotes the employer.
+    rows[approval.AWAITING] = rows[approval.AWAITING][:1]
+    R.cmd_confirmations(apply=True)
+    assert took[-1] is True and len(digests) == 1

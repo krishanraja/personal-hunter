@@ -9290,56 +9290,28 @@ def cmd_approvals_drain(apply: bool = False) -> int:
         say(f"\n{acted} reply(ies) acted on")
     if errors:
         say(f"{errors} reply(ies) stopped at an error")
-    report_stalled_approvals(cfg, apply=apply)
+    report_stalled_approvals(cfg)
     return 1 if errors else 0
 
 
-def report_stalled_approvals(cfg: Config, *, apply: bool = False) -> list[str]:
-    """Name every approval the machine should have moved on and did not.
+def report_stalled_approvals(cfg: Config) -> list[str]:
+    """Say which applications he approved and nobody has sent.
 
     The class of failure behind Krish's "no feedback at all": he replied APPROVE,
     nothing read it, and nothing anywhere noticed that nothing had happened. A
     queue with no alarm on it is a queue that stops quietly.
 
-    Rows still AWAITING are not a fault, since they are waiting on him. Rows
-    APPROVED or AMENDING are hunter's own work in flight, and a drain that runs
-    every hour should clear them within minutes of the decision.
+    Said here, in the log, and never mailed from here: this runs every hour and
+    kept no record, so one stuck approval would have mailed him every hour. The
+    watchdog at the end of the same pass tells him, once per approval, inside
+    the one email a day (alerts.stalled_approvals).
     """
-    from .apply import approval as ap
-    stuck: list[str] = []
-    cutoff = (datetime.datetime.now(datetime.timezone.utc)
-              - datetime.timedelta(hours=2)).isoformat()
-    for state in (ap.APPROVED, ap.AMENDING):
-        for r in db_get(cfg, ap.TABLE,
-                        {"select": "token,company,role,state,decided_at,sent_at",
-                         "state": f"eq.{state}",
-                         "order": "sent_at.asc", "limit": "50"}):
-            when = (r.get("decided_at") or r.get("sent_at") or "")
-            if when and when > cutoff:
-                continue
-            # Never the token: it is half of the open link, and this prints
-            # in the drain's public log.
-            stuck.append(f"{r['state']} since {when[:19] or 'unknown'}: "
-                         f"{r.get('company')} {r.get('role')}")
-    if not stuck:
-        return stuck
-    say("\nSTALLED, the machine should have moved these on:")
-    for line in stuck:
-        say(f"  {line}")
-    if apply:
-        try:
-            from . import notify
-            html = ("<div style='display:none'>[hunter-outbound]</div>"
-                    "<h2 style='font-size:19px;margin:0 0 10px'>Stalled approvals</h2>"
-                    "<p style='color:#555'>Decided, and not acted on within the "
-                    "hour. Something in the chain is not running.</p><ul>"
-                    + "".join(f"<li>{l}</li>" for l in stuck) + "</ul>")
-            notify.send_email(cfg, f"Stalled: {len(stuck)} approval(s)", html,
-                              to=notify.mailbox(cfg),
-                              text="\n".join(["[hunter-outbound]",
-                                              "Stalled approvals"] + stuck))
-        except Exception as e:
-            say(f"  stall notice email FAILED: {e}")
+    stuck = [f"{r['state']} since {alerts.decided_at(r)[:19] or 'unknown'}: "
+             f"{r.get('company')} {r.get('role')}" for r in alerts.stalled_approvals(cfg)]
+    if stuck:
+        say(f"\n{len(stuck)} approved and not sent:")
+        for line in stuck:
+            say(f"  {line}")
     return stuck
 
 
@@ -10549,6 +10521,10 @@ def cmd_confirmations(apply: bool = False) -> int:
           f"application(s), {len(pairs)} matched"
           f"{'' if apply else ' (dry run, pass --apply to record)'}")
     closed = 0
+    # One email for a pass that closes several, as close-submitted does.
+    fresh = sum(1 for _m, r in pairs
+                if not (r["state"] == approval.SUBMITTED and r.get("submitted_at")))
+    recorded: list[tuple[str, str, str]] = []
     for msg, row in pairs:
         already = row["state"] == approval.SUBMITTED and row.get("submitted_at")
         say(f"\n  {row['company']} {row['role']}")
@@ -10563,11 +10539,19 @@ def cmd_confirmations(apply: bool = False) -> int:
                            submitted_at=NOW(),
                            failure_reason=f"confirmed by the employer: "
                                           f"{msg['subject'][:200]}")
-        record_applied(cfg, canon, sheet, row["job_id"],
-                       company=row.get("company") or "",
-                       role=row.get("role") or "",
-                       confirmation=f"{msg['sender']}: {msg['subject']}"[:200])
+        said = f"{msg['sender']}: {msg['subject']}"[:200]
+        wrote = record_applied(cfg, canon, sheet, row["job_id"],
+                               company=row.get("company") or "",
+                               role=row.get("role") or "",
+                               confirmation=said, receipt=fresh == 1)
+        if wrote and fresh > 1:
+            recorded.append((row.get("company") or "", row.get("role") or "", said))
         closed += 1
+    if recorded:
+        try:
+            send_applied_digest(cfg, recorded, when=datetime.date.today().isoformat())
+        except Exception as e:
+            say(f"digest email FAILED: {e.__class__.__name__}")
     if apply:
         say(f"\n{closed} application(s) closed from an employer receipt")
     return 0
@@ -11570,4 +11554,6 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     import sys
+    if publiclog.on():
+        sys.excepthook = publiclog.crash
     sys.exit(main(sys.argv[1:]))
