@@ -2,7 +2,7 @@
 repo: krishanraja/personal-hunter
 product: Hunter
 as_of: 2026-12-22
-head: 795146f
+head: see git log
 lifecycle: live
 production_url: none
 state_doc: README.md
@@ -36,6 +36,7 @@ Krish himself. It only surfaces roles that are literally the mission with a sala
 ## What changed recently
 
 - 2026-12-22 **A month of silence is now an alarm.** A dead paid source, an unreadable board, two weeks with no package and a week with no score each reach Krish by name, inside one email a day for what hunter raises itself. The a16z board reads again (it had moved to new ids and read 0 jobs since 26 November), every reply in the last 120 days is read rather than the newest 200, one bad Applied date no longer stops the applied sync, and every line of the Actions log now goes through one counts-only door (`publiclog.py`), and what is typed at a hand dispatch no longer reaches it (`dispatch.py`).
+- 2026-12-22 **An alarm counts as told only when its email went.** If Gmail refuses hunter permission to send, `notify.send_email` says so without raising, and the watchdog and the review email marked the news as told anyway, so a stuck approval would never have been raised again. Both now try again on the next run, and the failed run row is still written once. Not a live case: the permission works today
 - 2026-12-21 **The documents match the running system again.** The README described a schedule, a loop and a company list of gates that changed in October; it now leads with the score that builds a package. Older entries moved to `docs/history/LOG.md`.
 
 ## What is next and what is waiting on Krish

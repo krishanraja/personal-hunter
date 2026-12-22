@@ -179,6 +179,47 @@ def test_a_failing_run_is_told_at_once_and_once(monkeypatch):
     assert alerts.send_trouble(None)["sent"] is False and len(sent) == 1
 
 
+def test_an_email_that_did_not_go_is_not_marked_as_told(monkeypatch):
+    """send_email says sent: False, without raising, when the gmail.send grant
+    is missing. The condition was marked as told all the same, and a stuck
+    approval's fingerprint never changes, so he would never have heard of it."""
+    fake = FakeDb(tables={"workflow_runs": [_runs()], "hunter_application_approvals": [
+        {"token": "t", "company": "Acme", "role": "VP", "state": "approved",
+         "decided_at": ago(5), "created_at": ago(5), "sent_at": ago(6)}]})
+    sent = _mailer(monkeypatch, fake)
+    monkeypatch.setattr(alerts, "passed_over", lambda cfg: set())
+    delivered = alerts.notify.send_email
+    monkeypatch.setattr(alerts.notify, "send_email",
+                        lambda *a, **k: {"sent": False, "reason": "gmail.send not granted"})
+    for _hour in range(2):
+        out = alerts.send_trouble(None)
+        assert fake.sent == [], "nothing reached him, so nothing is marked"
+        assert out["sent"] is False and "tried again" in out["reason"]
+    assert alerts.send_review_ready(None, [row(3)], staged=1)["sent"] is False
+    assert fake.sent == []
+    # The grant is back: both go, the batch today and the reminder the day after.
+    monkeypatch.setattr(alerts.notify, "send_email", delivered)
+    assert alerts.send_review_ready(None, [row(3)], staged=1)["sent"]
+    fake.sent = [s for s in fake.sent if not s[1].startswith(alerts.DAY_PREFIX)]
+    assert alerts.send_trouble(None)["sent"] and len(sent) == 2
+
+
+def test_an_unsent_email_does_not_record_a_failed_run_every_hour(monkeypatch):
+    from hunter import report
+    fake = FakeDb(tables={"workflow_runs": [_runs()]})
+    _mailer(monkeypatch, fake)
+    monkeypatch.setattr(alerts, "trouble_checks", lambda *a, **k: [
+        {"kind": alerts.COLUMNS_CHANGED, "fingerprint": "columns:x", "detail": "d",
+         "record_run": True}])
+    rows = []
+    monkeypatch.setattr(report, "report_run", lambda *a, **k: rows.append(k))
+    monkeypatch.setattr(alerts.notify, "send_email", lambda *a, **k: {"sent": False})
+    for _hour in range(3):
+        assert alerts.send_trouble(None)["sent"] is False
+    assert len(rows) == 1
+    assert fake.sent == [(alerts.TROUBLE, "columns:x:run-row")]
+
+
 def test_every_email_hunter_can_send_is_one_the_contract_names():
     """CLAUDE.md 5b says which mail the daily limit holds and which it does not.
     A new way to write to him is added there, and here, or it is not added."""
