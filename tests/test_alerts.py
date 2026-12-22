@@ -220,9 +220,12 @@ def test_sourcing_that_reads_postings_and_stages_none_is_reported(monkeypatch):
 
 
 def test_a_condition_already_reported_is_not_reported_again(monkeypatch):
-    fake = FakeDb(tables={"workflow_runs": [_runs(run_at=ago(20))],
+    last = ago(20)
+    fake = FakeDb(tables={"workflow_runs": [_runs(run_at=last)],
                           "hunter_application_approvals": []})
-    fake.sent = [(alerts.TROUBLE, "stalled:20d")]
+    # The mark names the run it stopped after. It held the days since, so the
+    # same stall was a new condition, and a new email, every day.
+    fake.sent = [(alerts.TROUBLE, f"stalled:{last[:10]}")]
     monkeypatch.setattr(alerts, "db_get", fake.get)
     monkeypatch.setattr(alerts, "db_insert", fake.insert)
     monkeypatch.setattr(alerts.notify, "send_email",

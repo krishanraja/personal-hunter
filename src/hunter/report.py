@@ -57,7 +57,7 @@ def report_run(cfg: Config, *, started_at: datetime.datetime, ok: bool,
                          ("discovered", "senior", "fresh", "recorded", "staged",
                           "unresolved", "built", "bridges", "reconciled", "dead",
                           "unverified", "archived", "warm_paths", "cold_targets",
-                          "g12_blocked")
+                          "g12_blocked", "sources_failed")
                          if counts.get(k) is not None},
         }])
     except Exception as e:

@@ -75,7 +75,7 @@
   const STALE =
     'Your Hunter extension is version ' + MINE + ' and this application needs ' +
     '%NEED%. It has filled what it can, and parts of this form are probably ' +
-    'empty. Download https://github.com/krishanraja/hunter/releases/download/' +
+    'empty. Download https://github.com/krishanraja/personal-hunter/releases/download/' +
     'extension/hunter-extension.zip and extract it: inside is a folder called ' +
     'extension. Copy it over the one Chrome points at, press the reload arrow ' +
     'on the Hunter card at chrome://extensions, check the card now reads ' +

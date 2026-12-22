@@ -39,7 +39,8 @@ from .config import (ALL_ROWS, Config, GoogleOAuth, GoogleServiceAccount,
 from .docbuild import DocBuild
 from .archetype import archetype
 from .gates import FLOOR, names_foreign_geo, run_gates
-from . import alerts, amend, comp as comp_mod, employer, invariants, judge, layout, learn, preflight, schedule
+from . import (alerts, amend, comp as comp_mod, employer, invariants, judge, layout, learn,
+               northstar, preflight, schedule)
 from .report import report_run
 from . import verdicts
 from . import router
@@ -54,6 +55,8 @@ from .sources import (ResolvedRole, company_key, posted_of, fresh_label, posted_
                       job_id, slugify)
 from .notify import send_summary
 from .llm import redact as llm_redact
+from . import publiclog
+from .publiclog import open_line, private, say, say_open
 
 class Summary(list):
     """The run's summary, which also says each line as it happens.
@@ -66,19 +69,51 @@ class Summary(list):
 
     Printing on append costs nothing and makes the Actions log a live view of
     the run, which is the only view either of us has of a scheduled one.
+
+    That log is public (publiclog.py): there, a line that names a company or a
+    role is counted or masked, and the list still holds it whole.
     """
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._held = 0      # detail lines since the last one printed
+        self._held_all = 0
 
     def append(self, line):
         # Every line can reach an email. An Apify error used to carry the URL,
         # token and all, so the redaction happens here, once, for every line.
         from .sources.apify_linkedin import redact as redact_apify
         line = llm_redact(redact_apify(str(line)))
-        print(line, flush=True)
-        super().append(line)
+        super().append(publiclog.full(line))
+        if not publiclog.on():
+            print(line, flush=True)
+            return
+        shown = publiclog.public(line)
+        if shown is None:
+            self._held += 1
+            self._held_all += 1
+            return
+        self._say_held()
+        print(shown, flush=True)
+
+    def _say_held(self):
+        if self._held:
+            print(f"  ({self._held} line(s) of detail kept out of this public log)",
+                  flush=True)
+            self._held = 0
 
     def extend(self, lines):
         for line in lines:
             self.append(line)
+
+    def closing(self) -> str:
+        """What is printed when the run ends: all of it, or in a public log,
+        where every line has been said already, only that it ended."""
+        if not publiclog.on():
+            return "\n".join(self)
+        self._say_held()
+        return (f"summary: {len(self)} line(s), {self._held_all} of them detail kept "
+                f"out of this public log")
 
 
 TODAY = lambda: datetime.date.today().isoformat()
@@ -451,7 +486,7 @@ def record_verdict_event(cfg: Config, row: dict, verdict_text: str,
     try:
         learn.record(cfg, [dict(row, krish_verdict=verdict_text)])
     except Exception as e:
-        print(f"verdict event not recorded for {row.get('job_id')}: "
+        say(f"verdict event not recorded for {row.get('job_id')}: "
               f"{e.__class__.__name__}")
 
 
@@ -712,9 +747,9 @@ def cmd_recon() -> int:
     by_status: dict[str, int] = {}
     for r in rows:
         by_status[r["status"] or "none"] = by_status.get(r["status"] or "none", 0) + 1
-    print(f"canon v{canon.version}: bar {canon.bar}, {len(canon.universe)} universe "
+    say(f"canon v{canon.version}: bar {canon.bar}, {len(canon.universe)} universe "
           f"companies, gates {sorted(canon.gates)}")
-    print(f"hunter_seen_roles: {len(rows)} rows by status {by_status}")
+    say(f"hunter_seen_roles: {len(rows)} rows by status {by_status}")
     return 0
 
 
@@ -858,12 +893,12 @@ def cmd_regate(from_row: int = 41, apply: bool = False, limit: int = 0,
     declines, _notes = stored_company_declines(cfg)
     try:
         employer_index = employer.build_index(cfg, declines=declines)
-        print(f"employer index: {len(employer_index.portfolio)} portfolio "
+        say(f"employer index: {len(employer_index.portfolio)} portfolio "
               f"entries, {len(employer_index.approved)} companies you have "
               f"approved, {len(employer_index.declined)} you have declined\n")
     except Exception as e:
         employer_index = None
-        print(f"employer index unavailable ({e.__class__.__name__}); "
+        say(f"employer index unavailable ({e.__class__.__name__}); "
               f"re-gating without the company dimension\n")
 
     rows, held = [], []
@@ -883,17 +918,17 @@ def cmd_regate(from_row: int = 41, apply: bool = False, limit: int = 0,
             continue
         rows.append(r)
     if held:
-        print(f"holding {len(held)} row(s) you have already decided on, "
+        say(f"holding {len(held)} row(s) you have already decided on, "
               f"whatever column A says. They are never archived or rescored, "
               f"but they still get a rationale so column "
               f"{sheet_mod.letter(sheet_mod.AI_WHY)} reads the same everywhere:")
         for r, d in held:
-            print(f"  row {r.row_number}: {r.company} / {r.role} "
+            say(f"  row {r.row_number}: {r.company} / {r.role} "
                   f"[{d.get('krish_verdict')}]")
-        print()
+        say()
     if limit:
         rows = rows[:limit]
-    print(f"re-gating {len(rows)} rows from row {from_row} down\n")
+    say(f"re-gating {len(rows)} rows from row {from_row} down\n")
 
     keep, drop, unresolved = [], [], []
     # By row number, fixed before the loop. Re-reading `held` on every pass
@@ -977,19 +1012,19 @@ def cmd_regate(from_row: int = 41, apply: bool = False, limit: int = 0,
                 location=role.location, comp=role.comp)
             keep.append((r, seen, why, flags))
 
-    print(f"KEEP {len(keep)}, DROP {len(drop)}, UNRESOLVED {len(unresolved)}\n")
+    say(f"KEEP {len(keep)}, DROP {len(drop)}, UNRESOLVED {len(unresolved)}\n")
     for r, sc, why, flags in keep:
-        print(f"  keep row {r.row_number:>3} score {sc:>2} {r.company[:16]:16} "
+        say(f"  keep row {r.row_number:>3} score {sc:>2} {r.company[:16]:16} "
               f"{r.role[:34]:34} {'flags=' + str(flags) if flags else ''}")
-        print(f"       J: {why[:150]}")
+        say(f"       J: {why[:150]}")
     for r, sc, code, reason in drop:
-        print(f"  DROP row {r.row_number:>3} score {sc:>2} {r.company[:16]:16} "
+        say(f"  DROP row {r.row_number:>3} score {sc:>2} {r.company[:16]:16} "
               f"{r.role[:34]:34} [{code}] {reason[:60]}")
     for r, err in unresolved:
-        print(f"  ?    row {r.row_number:>3} {r.company[:16]:16} {r.role[:34]:34} {err}")
+        say(f"  ?    row {r.row_number:>3} {r.company[:16]:16} {r.role[:34]:34} {err}")
 
     if not apply:
-        print("\ndry run. add --apply to rewrite scores and rationales and "
+        say("\ndry run. add --apply to rewrite scores and rationales and "
               "archive the drops")
         return 0
 
@@ -998,7 +1033,7 @@ def cmd_regate(from_row: int = 41, apply: bool = False, limit: int = 0,
         db_patch(cfg, "hunter_seen_roles", {"job_id": job_id(r.company, r.role)},
                  {"score": sc, "why_it_fits": why[:900]})
     if drop and not archive:
-        print(f"\n--no-archive: {len(drop)} row(s) left on Pipeline for your call")
+        say(f"\n--no-archive: {len(drop)} row(s) left on Pipeline for your call")
     if drop and archive:
         # write the reason into column A first so the archive carries WHY,
         # and so the learning loop sees a coded verdict like any other
@@ -1010,7 +1045,7 @@ def cmd_regate(from_row: int = 41, apply: bool = False, limit: int = 0,
             else:
                 unresolved.append(f"row {r.row_number} {r.company}: {why}")
         for line in unresolved:
-            print(f"  NOT ARCHIVED, {line}")
+            say(f"  NOT ARCHIVED, {line}")
         drop = [t for t in drop
                 if t[0].row_number in {r.row_number for r, _, _, _ in stamped}]
         stamp_auto_verdicts(cfg, sheet, stamped)
@@ -1020,7 +1055,7 @@ def cmd_regate(from_row: int = 41, apply: bool = False, limit: int = 0,
                            archive_sheet_id=config_mod.ARCHIVE_SHEET_ID,
                            headers=canon.sheet_headers)
     left = sheet.read_pipeline(canon.sheet_headers)
-    print(f"\nrewrote {len(keep)} rows, archived {len(drop) if archive else 0}; "
+    say(f"\nrewrote {len(keep)} rows, archived {len(drop) if archive else 0}; "
           f"Pipeline now has {len(left)} rows")
     return 0
 
@@ -1078,7 +1113,7 @@ def cmd_restore(job_ids: list[str], apply: bool = False) -> int:
                       {"select": "job_id,company,title,krish_verdict",
                        "job_id": f"eq.{jid}"})
         if not rows:
-            print(f"no DB row for {jid}")
+            say(f"no DB row for {jid}")
             return 1
         d = rows[0]
         toks = distinctive_tokens(d.get("company") or "", d.get("title") or "")
@@ -1087,16 +1122,16 @@ def cmd_restore(job_ids: list[str], apply: bool = False) -> int:
                     and title_jaccard(a.role, d.get("title") or "") >= FUZZY_TITLE_MIN),
                    None)
         if not hit:
-            print(f"{jid} is not on the {config_mod.ARCHIVE_TAB} tab")
+            say(f"{jid} is not on the {config_mod.ARCHIVE_TAB} tab")
             return 1
         wanted.append((jid, d, hit))
 
     for jid, d, hit in wanted:
-        print(f"restore {jid}: {config_mod.ARCHIVE_TAB} row {hit.row_number} "
-              f"{hit.company} / {hit.role} [{hit.verdict}] -> Pipeline as "
+        say(f"restore {jid}: {config_mod.ARCHIVE_TAB} row {hit.row_number} "
+              f"{private(f'{hit.company} / {hit.role} [{hit.verdict}]')} -> Pipeline as "
               f"{verdicts.BUILD} (your verdict: {d.get('krish_verdict')})")
     if not apply:
-        print("\ndry run. add --apply to move them back")
+        say("\ndry run. add --apply to move them back")
         return 0
 
     cells = [list(hit.cells) for _, _, hit in wanted]
@@ -1121,8 +1156,8 @@ def cmd_restore(job_ids: list[str], apply: bool = False) -> int:
         db_patch(cfg, "hunter_seen_roles", {"job_id": jid},
                  {"status": "staging", "rejection_reason": None,
                   "rejection_code": None})
-        print(f"  {jid} -> Pipeline row {start + i}")
-    print(f"restored {len(wanted)} row(s)")
+        say(f"  {jid} -> Pipeline row {start + i}")
+    say(f"restored {len(wanted)} row(s)")
     return 0
 
 
@@ -1173,22 +1208,22 @@ def cmd_decline(pairs_in: list[tuple[int, str]], apply: bool = False) -> int:
         plan.append((r, d["job_id"], label))
 
     for r, jid, label in plan:
-        print(f"  row {r.row_number:>3}  {r.company[:22]:24} {r.role[:40]:42} "
+        say(f"  row {r.row_number:>3}  {r.company[:22]:24} {r.role[:40]:42} "
               f"-> {verdicts.DECLINE_PREFIX}{label}")
     if problems:
-        print("\nREFUSED, nothing written:")
+        say("\nREFUSED, nothing written:")
         for pr in problems:
-            print(f"  {pr}")
+            say(f"  {pr}")
         return 1
     if not apply:
-        print(f"\ndry run. add --apply to write these {len(plan)} verdicts, "
+        say(f"\ndry run. add --apply to write these {len(plan)} verdicts, "
               f"then run: python -m hunter.run archive --apply")
         return 0
 
     n = stamp_auto_verdicts(cfg, sheet, [
         (r, jid, label, f"re-gate drop approved by Krish 2026-09-02: {label}")
         for r, jid, label in plan])
-    print(f"\nwrote {n} coded verdicts; they are hunter's own "
+    say(f"\nwrote {n} coded verdicts; they are hunter's own "
           f"(verdict_source {learn.AUTO_SOURCE!r}), so the learning loop "
           f"will not read them back as your taste")
     return 0
@@ -1269,31 +1304,31 @@ def cmd_verify(apply: bool = False) -> int:
         if link:
             relinked[r.row_number] = link
 
-    print(f"LIVE {len(live)}, DEAD {len(dead)}, UNVERIFIABLE {len(unknown)}\n")
+    say(f"LIVE {len(live)}, DEAD {len(dead)}, UNVERIFIABLE {len(unknown)}\n")
     for r, why in live:
-        print(f"  live  row {r.row_number:>3} {r.company[:22]:24} "
+        say(f"  live  row {r.row_number:>3} {r.company[:22]:24} "
               f"{r.role[:36]:38} {why}")
     for r, why in dead:
         d = paired.get(r.row_number) or {}
         his = (d.get("krish_verdict") or "").strip()
         held = his and not learn.is_auto(d)
         asks = not held and dead_but_his(r, d)
-        print(f"  DEAD  row {r.row_number:>3} {r.company[:22]:24} "
+        say(f"  DEAD  row {r.row_number:>3} {r.company[:22]:24} "
               f"{r.role[:36]:38} {why}"
               + (f"  [your verdict {his!r}, held]" if held else "")
               + (f"  [{ASKS_FOR_PACKAGE}, held]" if asks else ""))
     for r, why in unknown:
-        print(f"  ?     row {r.row_number:>3} {r.company[:22]:24} "
+        say(f"  ?     row {r.row_number:>3} {r.company[:22]:24} "
               f"{r.role[:36]:38} {why}")
 
     if not apply:
-        print("\ndry run. add --apply to relink the rows that were found and "
+        say("\ndry run. add --apply to relink the rows that were found and "
               "archive the dead ones you have not verdicted.")
         return 0
 
     if relinked:
         sheet.relink_jd_urls(relinked)
-        print(f"\nrelinked {len(relinked)} row(s) to their real ATS posting")
+        say(f"\nrelinked {len(relinked)} row(s) to their real ATS posting")
         # And the database row with it. Relinking rewrote column E to the real
         # ATS posting while hunter_seen_roles kept the LinkedIn URL it was
         # sourced from, and the URL is the first thing match_rows keys on, so
@@ -1310,9 +1345,9 @@ def cmd_verify(apply: bool = False) -> int:
                          {"url": url, "job_url": url})
                 moved += 1
             except Exception as e:
-                print(f"  could not follow the relink in the database for "
+                say(f"  could not follow the relink in the database for "
                       f"{d['job_id']}: {e.__class__.__name__}")
-        print(f"followed {moved} relink(s) into hunter_seen_roles")
+        say(f"followed {moved} relink(s) into hunter_seen_roles")
     disc.save_cache(cfg, cache)
 
     movers = []
@@ -1331,7 +1366,7 @@ def cmd_verify(apply: bool = False) -> int:
                            archive_sheet_id=config_mod.ARCHIVE_SHEET_ID,
                            headers=canon.sheet_headers)
     left = sheet.read_pipeline(canon.sheet_headers)
-    print(f"archived {len(movers)} dead row(s); Pipeline now has {len(left)} rows")
+    say(f"archived {len(movers)} dead row(s); Pipeline now has {len(left)} rows")
     return 0
 
 
@@ -1352,19 +1387,19 @@ def cmd_archive(apply: bool = False) -> int:
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     rows = sheet.read_pipeline(canon.sheet_headers)
     decided = [r for r in rows if leave_mod.should_leave(r, None)]
-    print(f"{len(rows)} rows on Pipeline; {len(decided)} decided by column A")
+    say(f"{len(rows)} rows on Pipeline; {len(decided)} decided by column A")
     for r in decided:
         kind, code = verdicts.parse(r.verdict)
-        print(f"  row {r.row_number:>3}  {r.company[:20]:20} {r.role[:38]:38} "
+        say(f"  row {r.row_number:>3}  {r.company[:20]:20} {r.role[:38]:38} "
               f"{kind}{' [' + code + ']' if code else ''}")
     summary: list[str] = []
     leave_step(cfg, canon, sheet, summary, apply=apply)
-    print("\n".join(summary))
+    say("\n".join(summary))
     if not apply:
-        print("\ndry run. add --apply to move these rows")
+        say("\ndry run. add --apply to move these rows")
         return 0
     left = sheet.read_pipeline(canon.sheet_headers)
-    print(f"\nPipeline now has {len(left)} rows awaiting you")
+    say(f"\nPipeline now has {len(left)} rows awaiting you")
     return 0
 
 
@@ -1383,11 +1418,11 @@ def cmd_leave(apply: bool = False, out: str = "") -> int:
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     summary: list[str] = []
     leave_step(cfg, canon, sheet, summary, apply=apply, out_path=out or None)
-    print("\n".join(summary))
+    say("\n".join(summary))
     if out:
-        print(f"the rows themselves are in {out}")
+        say(f"the rows themselves are in {out}")
     if not apply:
-        print("dry run. add --apply to move them")
+        say("dry run. add --apply to move them")
     return 0
 
 
@@ -1397,9 +1432,9 @@ def cmd_set_dropdown() -> int:
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     values = verdicts.dropdown_values()
     rows = sheet.set_verdict_dropdown(values)
-    print(f"column A dropdown set to {len(values)} values over {rows} rows:")
+    say(f"column A dropdown set to {len(values)} values over {rows} rows:")
     for v in values:
-        print(f"  {v}")
+        say(f"  {v}")
     return 0
 
 
@@ -1457,7 +1492,7 @@ def cmd_prune_sheet(apply: bool = False, include_ungated: bool = False,
             if srow is None:
                 # Never a silent skip: a typo here leaves a row he asked to be
                 # rid of sitting on the sheet while the run reports success.
-                print(f"no Pipeline row matched job id {jid!r}")
+                say(f"no Pipeline row matched job id {jid!r}")
                 return 1
             plan[srow.row_number] = f"removed by name ({jid})"
             named_rows.add(srow.row_number)
@@ -1485,27 +1520,27 @@ def cmd_prune_sheet(apply: bool = False, include_ungated: bool = False,
                                   f"hunter ({(d.get('location') or 'no location')[:26]})")
 
     kept = [s.row_number for s in srows if not untouched(s)]
-    print(f"{len(srows)} data rows; {len(plan)} to remove; "
+    say(f"{len(srows)} data rows; {len(plan)} to remove; "
           f"{len(kept)} rows you have written on are untouchable")
     for n in sorted(plan):
         row = next(r for r in srows if r.row_number == n)
-        print(f"  row {n:>3}  {row.company[:18]:18} {row.role[:38]:38} {plan[n]}")
+        say(f"  row {n:>3}  {row.company[:18]:18} {row.role[:38]:38} {plan[n]}")
     if ungated and not include_ungated:
-        print(f"\n{len(ungated)} more rows carry an incumbent score hunter never "
+        say(f"\n{len(ungated)} more rows carry an incumbent score hunter never "
               f"gated. Left in place; --incumbent removes them too:")
         for s2, d2 in sorted(ungated, key=lambda x: x[0].row_number)[:8]:
-            print(f"  row {s2.row_number:>3}  {s2.company[:18]:18} {s2.role[:34]:34} "
+            say(f"  row {s2.row_number:>3}  {s2.company[:18]:18} {s2.role[:34]:34} "
                   f"score {d2.get('score')}")
         if len(ungated) > 8:
-            print(f"  ... {len(ungated) - 8} more")
+            say(f"  ... {len(ungated) - 8} more")
     if not apply:
-        print("\ndry run. add --apply to delete these rows")
+        say("\ndry run. add --apply to delete these rows")
         return 0
     # Only the rows he named are exempt from the write path's own column A
     # check. Everything the rules chose still has to read "New" at the moment
     # of deletion.
     removed = sheet.delete_rows(sorted(plan), named=named_rows)
-    print(f"\ndeleted {removed} rows; sheet now has "
+    say(f"\ndeleted {removed} rows; sheet now has "
           f"{len(sheet.read_pipeline(canon.sheet_headers))} data rows")
     # Record that the rows he NAMED were removed on purpose, or reconcile
     # appends them again on the next run. His verdict is left exactly as it
@@ -1515,9 +1550,9 @@ def cmd_prune_sheet(apply: bool = False, include_ungated: bool = False,
         try:
             db_patch(cfg, "hunter_seen_roles", {"job_id": jid},
                      {"status": REMOVED_STATUS})
-            print(f"  {jid}: recorded as removed, reconcile will not re-add it")
+            say(f"  {jid}: recorded as removed, reconcile will not re-add it")
         except Exception as e:
-            print(f"  {jid}: could NOT be recorded as removed "
+            say(f"  {jid}: could NOT be recorded as removed "
                   f"({e.__class__.__name__}); reconcile will put the row back")
             return 1
     return 0
@@ -1534,33 +1569,33 @@ def cmd_bridges(ingest_dir: str | None = None, cold: bool = False,
     if ingest_dir:
         from .people import ingest as ingest_mod
         stats = ingest_mod.ingest(cfg, ingest_dir)
-        print(f"ingest: {stats}")
+        say(f"ingest: {stats}")
     targets = {slugify(c) for c in canon.universe}
     for r in bridges_mod.target_roles(cfg):
         targets.add(slugify(r["company"]))
     if not enrich:
-        print("enrich skipped: --no-enrich")
+        say("enrich skipped: --no-enrich")
     elif cfg.optional("hunter_apify_enrichment_token"):
         try:
-            print(f"enrich: {enrich_mod.enrich(cfg, targets)}")
+            say(f"enrich: {enrich_mod.enrich(cfg, targets)}")
         except Exception as e:
             # bridges still build from what is already known
-            print(f"enrich failed, continuing without fresh history: "
+            say(f"enrich failed, continuing without fresh history: "
                   f"{e.__class__.__name__}: {e}")
     else:
-        print("enrich skipped: hunter_apify_enrichment_token absent")
-    print(f"bridges: {bridges_mod.build_bridges(cfg, sheet)}")
+        say("enrich skipped: hunter_apify_enrichment_token absent")
+    say(f"bridges: {bridges_mod.build_bridges(cfg, sheet)}")
     if cold:
         # A named person at each role he applied to with nobody else to write
         # to: one web search call a role, capped and costed in the ledger.
         cold = bridges_mod.cold_targets(cfg, bridges_mod.recently_applied(cfg))
-        print(f"cold targets: found {cold.get('found', 0)} of {cold.get('searched', 0)} "
+        say(f"cold targets: found {cold.get('found', 0)} of {cold.get('searched', 0)} "
               f"searched, {cold.get('eligible', 0)} with nobody")
     applied = bridges_mod.recently_applied(cfg)
-    print(f"after applying: {bridges_mod.lift_applied(cfg, applied)} of {len(applied)} "
+    say(f"after applying: {bridges_mod.lift_applied(cfg, applied)} of {len(applied)} "
           f"role(s) applied to have a person in Control Center's top list")
     for i, b in enumerate(bridges_mod.top_bridges(cfg), start=1):
-        print(f"#{i} [{b['path_tier']}] score {b['bridge_score']} "
+        say(f"#{i} [{b['path_tier']}] score {b['bridge_score']} "
               f"{b['job_id']}\n    {b['path_evidence']}\n    draft: {b['draft_ask']}")
     return 0
 
@@ -1707,14 +1742,15 @@ def learning_report_lines(out: dict, *, g12_hits: list[str] = ()) -> list[str]:
     declines = out.get("company_declines") or {}
     lines = ["LEARNING REPORT"]
     dl = learn.decline_lines(declines)
-    lines.append(f"  company-level declines on record: {len(dl)}"
-                 + (" (" + "; ".join(dl[:12]) + (", ..." if len(dl) > 12 else "") + ")"
-                    if dl else ""))
+    lines.append(open_line(
+        f"  company-level declines on record: {len(dl)}"
+        + (private(" (" + "; ".join(dl[:12]) + (", ..." if len(dl) > 12 else "") + ")")
+           if dl else "")))
     allow = out.get("allow") or []
-    lines.append(f"  allow list ({learn.ALLOW_KEY}): "
-                 + (", ".join(allow) if allow else "empty"))
+    lines.append(open_line(f"  allow list ({learn.ALLOW_KEY}): "
+                           + (private(", ".join(allow)) if allow else "empty")))
     hits = list(g12_hits or [])
-    lines.append(f"  G12 applied this run: {len(hits)} posting(s)")
+    lines.append(open_line(f"  G12 applied this run: {len(hits)} posting(s)"))
     for h in hits[:20]:
         lines.append(f"    {h}")
     for e in out.get("unexplained") or []:
@@ -1743,32 +1779,32 @@ def cmd_learn(apply: bool = False) -> int:
     """
     cfg = load()
     out = learning_step(cfg, apply=apply)
-    print(f"{len(out['verdicted'])} verdicts on record; {out['recorded']} events "
+    say(f"{len(out['verdicted'])} verdicts on record; {out['recorded']} events "
           f"{'written' if apply else 'would be written'}")
 
-    print("\nSYSTEM codes (hunter's misses, fixed without asking):")
+    say("\nSYSTEM codes (hunter's misses, fixed without asking):")
     if not out["findings"]:
-        print("  none")
+        say("  none")
     for f in out["findings"]:
-        print(f"  {f['job_id']}\n    {f['code']} [{f['gate']}]: {f['evidence']}"
+        say(f"  {f['job_id']}\n    {f['code']} [{f['gate']}]: {f['evidence']}"
               f"\n    fix: {f['fix']}\n    his words: {f['quote']!r}")
     if out["findings"]:
-        print(f"  {len(out['fixed'])} row(s) "
+        say(f"  {len(out['fixed'])} row(s) "
               f"{'marked' if apply else 'would be marked'} duplicate")
 
     if out["opens"]:
-        print(f"\nopen applications at {len(out['opens'])} companies; a new role "
+        say(f"\nopen applications at {len(out['opens'])} companies; a new role "
               f"at one of them is staged with a note, never suppressed")
 
-    print("\nFOR YOU (a rejection the archetype gate did not predict):")
+    say("\nFOR YOU (a rejection the archetype gate did not predict):")
     if not out["unexplained"]:
-        print("  none. Every role you declined was one the gate now blocks.")
+        say("  none. Every role you declined was one the gate now blocks.")
     for e in out["unexplained"]:
-        print(f"  {e.get('company')} / {e.get('title')}\n"
+        say(f"  {e.get('company')} / {e.get('title')}\n"
               f"    matches {archetype(e.get('title') or '')}, "
               f"you said: {e.get('reason_text')!r}")
     if not apply:
-        print("\ndry run. add --apply to write events and mark duplicates.")
+        say("\ndry run. add --apply to write events and mark duplicates.")
     return 0
 
 
@@ -1830,11 +1866,11 @@ def newsletter_lines(out: dict) -> list[str]:
 def cmd_newsletter(apply: bool = False, limit: int = 0) -> int:
     cfg = load()
     out = newsletter_step(cfg, apply=apply, limit=limit)
-    print("\n".join(newsletter_lines(out)))
+    say("\n".join(newsletter_lines(out)))
     for d in out["dropped"][:12]:
-        print(f"  dropped (URL not in post): {d}")
+        say(f"  dropped (URL not in post): {d}")
     if not apply:
-        print("\ndry run. add --apply to record the posts and the people.")
+        say("\ndry run. add --apply to record the posts and the people.")
     return 0
 
 
@@ -1853,9 +1889,9 @@ def cmd_drain(command_id: str | None = None) -> int:
     try:
         out = newsletter_step(cfg, apply=True)
         if out["new"]:
-            print("\n".join(newsletter_lines(out)))
+            say("\n".join(newsletter_lines(out)))
     except Exception as e:
-        print(f"newsletter check skipped: {e.__class__.__name__}: {e}")
+        say(f"newsletter check skipped: {e.__class__.__name__}: {e}")
     if not command_id:
         # A full run that is owed runs here, whichever trigger woke this drain.
         # See schedule.py for why the slot is decided from the record.
@@ -1870,13 +1906,13 @@ def cmd_drain(command_id: str | None = None) -> int:
         params["id"] = f"eq.{command_id}"
     queued = db_get(cfg, COMMANDS_TABLE, params)
     if not queued:
-        print("nothing queued" if not command_id else f"command {command_id} is not queued")
+        say("nothing queued" if not command_id else f"command {command_id} is not queued")
         return 0
     job = queued[0]
     cid, command = str(job["id"]), job["command"]
     db_patch(cfg, COMMANDS_TABLE, {"id": cid},
              {"state": "running", "started_at": NOW()})
-    print(f"running {command} (command {cid})")
+    say(f"running {command} (command {cid})")
     if command == "run":
         # The full run does its own reporting and emails; the command row only
         # needs to say how it ended.
@@ -1894,7 +1930,7 @@ def cmd_drain(command_id: str | None = None) -> int:
         db_patch(cfg, COMMANDS_TABLE, {"id": cid},
                  {"state": "done", "finished_at": NOW(),
                   "result": summary[:2000]})
-        print(summary)
+        say(summary)
         return 0
     except Exception as e:
         # A command that dies must not sit at 'running' forever, or the
@@ -1902,7 +1938,7 @@ def cmd_drain(command_id: str | None = None) -> int:
         db_patch(cfg, COMMANDS_TABLE, {"id": cid},
                  {"state": "failed", "finished_at": NOW(),
                   "error": f"{e.__class__.__name__}: {e}"[:1000]})
-        print(f"FAILED {command}: {e.__class__.__name__}: {e}")
+        say(f"FAILED {command}: {e.__class__.__name__}: {e}")
         return 1
 
 
@@ -1920,7 +1956,7 @@ def scheduled_full_run(cfg: Config) -> int | None:
             "workflow_id": "eq.hunter-run", "run_at": f"gte.{since}"})
     except Exception as e:
         # Unable to read the record is not permission to pay for a run.
-        print(f"schedule: could not read the run record ({e.__class__.__name__}); "
+        say(f"schedule: could not read the run record ({e.__class__.__name__}); "
               f"not starting a full run")
         return None
     # Only a run that swept counts as the batch. A Process press writes a
@@ -1928,7 +1964,7 @@ def scheduled_full_run(cfg: Config) -> int | None:
     full = [r for r in runs if isinstance(r.get("metadata"), dict)
             and "discovered" in r["metadata"]]
     decision = schedule.decide(now, commands, full)
-    print(f"schedule: {decision.why}")
+    say(f"schedule: {decision.why}")
     if not decision.due:
         return None
     tag = f"schedule {decision.slot.isoformat()}"
@@ -1990,7 +2026,7 @@ def run_command(cfg: Config, command: str) -> str:
             batches = funnel_batches(cfg, sheet, summary)
             summary.append(
                 f"review email: "
-                f"{alerts.send_review_ready(cfg, fresh, counts.get('staged', 0), batches=batches)}")
+                f"{alerts.send_review_ready(cfg, fresh, counts.get('staged', 0), batches=batches, notes=source_notes(counts))}")
         except Exception as e:
             summary.append(f"review email failed: {e.__class__.__name__}: {e}")
         line = (f"{counts['discovered']} found, {counts['recorded']} recorded, "
@@ -2021,7 +2057,7 @@ def run_command(cfg: Config, command: str) -> str:
 
     summary.append(line)
     try:
-        send_summary(cfg, "\n".join(summary))
+        send_summary(cfg, summary.closing())
     except Exception:
         pass
     return line
@@ -2031,7 +2067,7 @@ def cmd_reconcile() -> int:
     cfg, canon = build_context()
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     ledger = reconcile(cfg, canon, sheet)
-    print("\n".join(ledger.lines()))
+    say("\n".join(ledger.lines()))
     return 0
 
 
@@ -2750,6 +2786,7 @@ def build_one(cfg: Config, canon: Canon, sheet: Sheet, row: dict,
             reasons = "; ".join(f"{g.gate}: {g.reason}" for g in hard_fails)
             summary.append(f"BLOCKED {row['job_id']} at package gates: {reasons}")
     if not ok:
+        summary.extend(northstar.note_first_build(cfg, row, False, NOW()))
         fails = ((result.letter_report.failures if result.letter_report else [])
                  + (result.cv_report.failures if result.cv_report else []))
         # One more try on the same inputs, then it waits: the letter is a
@@ -2789,6 +2826,7 @@ def build_one(cfg: Config, canon: Canon, sheet: Sheet, row: dict,
         "package_cv_url": result.cv_url, "package_letter_url": result.letter_url,
         "status": "staging" if row.get("status") in ("dead", "blocked") else row.get("status"),
     }
+    summary.extend(northstar.note_first_build(cfg, row, True, NOW()))
     if trigger:
         # What asked for it, as it read on the row a moment ago. Never column
         # A and never krish_verdict: a score of his is not a Yes of his.
@@ -2975,6 +3013,7 @@ def house_build(cfg: Config, canon: Canon, sheet: Sheet, row: dict, role, srow,
     if fails:
         final = bool(attempt) and router.retry_of(row.get("package_trigger")) == attempt
         letters_mod.mark(cfg, plan.draft["id"], "failed", fails)
+        summary.extend(northstar.note_first_build(cfg, row, False, NOW()))
         if rebuild:
             summary.append(f"REBUILD FAILED {job} at read-back: " + "; ".join(fails)
                            + "; the package built before is not sent")
@@ -3005,6 +3044,7 @@ def house_build(cfg: Config, canon: Canon, sheet: Sheet, row: dict, role, srow,
     }
     if trigger:
         built["package_trigger"] = trigger
+    summary.extend(northstar.note_first_build(cfg, row, True, NOW()))
     db_patch(cfg, "hunter_seen_roles", {"job_id": job}, built)
     back = db_get(cfg, "hunter_seen_roles", {"select": f"package_status,{style_mod.FIELD}",
                                              "job_id": f"eq.{job}"})
@@ -3076,29 +3116,29 @@ def cmd_build_preview(job_ids: list[str], *, queue: bool, folder: str, apply: bo
         from . import drivemap
         drivemap.allow(db, cfg)
         if folder and folder not in db.allowed:
-            print("build-preview: refused, --folder is not a registered folder; "
+            say("build-preview: refused, --folder is not a registered folder; "
                   "use --preview-folder")
             return 2
         if not folder:
             folder = db.folder(label or PREVIEW_FOLDER,
                                drivemap.destination(db, "hunter.previews"))
-        print(f"folder: https://drive.google.com/drive/folders/{folder}")
+        say(f"folder: https://drive.google.com/drive/folders/{folder}")
     asked: list[str] = []
     for job in job_ids:
         rec = db_get(cfg, "hunter_seen_roles", {"select": "*", "job_id": f"eq.{job}"})
         if not rec:
-            print(f"{job}: no such role")
+            say(f"{job}: no such role")
             continue
         r = rec[0]
         view = his_view_mod.his_view(cfg, job, None, record=r)
         text = his_view_mod.section(view, company=r.get("company") or "")
         plan = letters_mod.plan(cfg, canon, job, text, request_fact=lambda c: asked.append(c))
         if plan.reason and plan.reason != letters_mod.WAITING:
-            print(f"{job}: held, {plan.reason}")
+            say(f"{job}: held, {plan.reason}")
             continue
         if plan.draft is None:
             if not queue:
-                print(f"{job}: {letters_mod.WAITING if plan.reason else 'not asked yet'}")
+                say(f"{job}: {letters_mod.WAITING if plan.reason else 'not asked yet'}")
                 continue
             ev = house_evidence(cfg, sheet, db, r.get("jd_text") or "")
             made = letters_mod.queue(
@@ -3110,14 +3150,14 @@ def cmd_build_preview(job_ids: list[str], *, queue: bool, folder: str, apply: bo
                 highlights=ev.get("highlights"), his_rules=ev.get("rules", ""),
                 his_cuts=his_cuts_of(cfg, plan.bank), ruled_out=tuple(ev.get("ruled_out") or ()),
                 standing=ev.get("standing", ""), employers=tuple(ev.get("employers") or ()))
-            print(f"{job}: letter {'asked of the writer' if made else 'already asked'}")
+            say(f"{job}: letter {'asked of the writer' if made else 'already asked'}")
             continue
         letter, problems = letters_mod.checked(plan, letters_mod.context_of(cfg, plan.draft))
         if problems:
-            print(f"{job}: the written letter fails its check: " + "; ".join(problems))
+            say(f"{job}: the written letter fails its check: " + "; ".join(problems))
             continue
         if not apply:
-            print(f"{job}: written and checked; --apply builds it into the folder")
+            say(f"{job}: written and checked; --apply builds it into the folder")
             continue
         base = bases[plan.base_key]
         role = types.SimpleNamespace(company=r.get("company") or "", title=r.get("title") or "")
@@ -3146,19 +3186,19 @@ def cmd_build_preview(job_ids: list[str], *, queue: bool, folder: str, apply: bo
                 "letter_style": letters_mod.style_record(db.get(lt.doc_id)),
                 "cv_style": letters_mod.style_record(db.get(cv.doc_id))})
         except Exception as e:
-            print(f"{job}: baseline not recorded ({e.__class__.__name__})")
+            say(f"{job}: baseline not recorded ({e.__class__.__name__})")
         asks = letters_mod.asks_summary(letter)
-        print(f"{job}: letter {lt.pages} page(s), CV {cv.pages} page(s), "
+        say(f"{job}: letter {lt.pages} page(s), CV {cv.pages} page(s), "
               f"{plan.base_key.upper()} header, asks {asks['answered']} of {asks['asks']}, "
               f"problems {len(lt.problems) + len(cv.problems)}")
         for f in lt.problems + cv.problems:
-            print(f"  {f}")
+            say(f"  {f}")
         for n in lt.notes + cv.notes:
-            print(f"  note: {n}")
-        print(f"  CL {doc_url(lt.doc_id)}")
-        print(f"  CV {doc_url(cv.doc_id)}")
+            say(f"  note: {n}")
+        say(f"  CL {doc_url(lt.doc_id)}")
+        say(f"  CV {doc_url(cv.doc_id)}")
     if asked:
-        print(f"{len(set(asked))} kind(s) of business would ask him for a line; none asked "
+        say(f"{len(set(asked))} kind(s) of business would ask him for a line; none asked "
               f"from a preview")
     return 0
 
@@ -3169,11 +3209,11 @@ def cmd_build(target_job_id: str) -> int:
     rows = db_get(cfg, "hunter_seen_roles",
                   {"select": "*", "job_id": f"eq.{target_job_id}", "limit": "1"})
     if not rows:
-        print(f"job_id not found: {target_job_id}")
+        say(f"job_id not found: {target_job_id}")
         return 1
     summary: Summary = Summary()
     ok = build_one(cfg, canon, sheet, rows[0], summary)
-    print("\n".join(summary))
+    say("\n".join(summary))
     return 0 if ok else 1
 
 
@@ -3426,18 +3466,18 @@ def cmd_score_builds(apply: bool = False, max_builds: int | None = None) -> int:
         # Off means off: no sheet read, no masters read, no red run. The likely
         # reason to set 0 is a Docs or OAuth incident, and reading the masters
         # anyway would turn the hourly run red for the whole of it.
-        print("score builds: switched off, the cap is 0")
+        say("score builds: switched off, the cap is 0")
         return 0
     if style_mod.builds_paused():
         # No sheet read, no masters read: nothing built now could be sent
         # (package/style.py).
-        print(f"score builds: waiting, {style_mod.PAUSED}")
+        say(f"score builds: waiting, {style_mod.PAUSED}")
         return 0
     if not scores_build_in_canon(canon):
         # Canon supersedes code (assert_canon_alignment). Until canon 9.13 says
         # a score builds, it says Yes is the only value that does, and this
         # pass pays for nothing.
-        print("score builds: waiting, canon 9.13 does not yet say a Krish Score "
+        say("score builds: waiting, canon 9.13 does not yet say a Krish Score "
               "of 7 or more builds a package")
         return 0
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
@@ -3446,7 +3486,7 @@ def cmd_score_builds(apply: bool = False, max_builds: int | None = None) -> int:
         if stop:
             # An honest empty answer (CLAUDE.md 3e): a package tailored with no
             # model is the approved blocks alone, and his score asked for his.
-            print(f"score builds: waiting, {stop}")
+            say(f"score builds: waiting, {stop}")
             return 0
     detail: list[str] = []
     declines, _notes = stored_company_declines(cfg)
@@ -3454,24 +3494,24 @@ def cmd_score_builds(apply: bool = False, max_builds: int | None = None) -> int:
     def gate() -> bool:
         may, lines = preflight.gate(preflight.run(cfg))
         if not may:
-            print("\n".join(lines))
+            say("\n".join(lines))
         return may
 
     out = score_build_step(cfg, canon, sheet, apply=apply, cap=cap, detail=detail,
                            company_declines=declines, gate=gate)
     if out["preflight_failed"]:
-        print("score builds: preflight failed; nothing built")
+        say("score builds: preflight failed; nothing built")
         return 1
     for line in score_build_lines(out, apply=apply, cap=cap):
-        print(line)
+        say(line)
     for line in spend.summary():
-        print(line)
+        say(line)
     try:
         line = spend.flush(cfg)
         if line:
-            print(line)
+            say(line)
     except Exception as e:
-        print(f"spend: ledger not written ({e.__class__.__name__})")
+        say(f"spend: ledger not written ({e.__class__.__name__})")
     # Red when a build raised (recorded as an error, and tried again next
     # hour) or when the masters could not be read with rows waiting on them.
     # A refused or dead posting is an answer, not a fault.
@@ -3713,8 +3753,8 @@ def live_universe(cfg: Config, canon: Canon, sheet: Sheet,
     if only_tab or only_canon:
         summary.append(
             f"Target Companies tab and canon 9.1 disagree: "
-            f"{len(only_tab)} only on the tab ({', '.join(only_tab[:4])}), "
-            f"{len(only_canon)} only in canon ({', '.join(only_canon[:4])}). "
+            f"{len(only_tab)} only on the tab ({private(', '.join(only_tab[:4]))}), "
+            f"{len(only_canon)} only in canon ({private(', '.join(only_canon[:4]))}). "
             f"The tab is what hunter swept.")
         propose_canon_universe(cfg, named, only_tab, only_canon)
     return named
@@ -3751,7 +3791,7 @@ def propose_canon_universe(cfg: Config, named: list[str], only_tab: list[str],
     except Exception as e:
         # A proposal that cannot be filed must not take the sourcing run with
         # it, and it must not vanish either.
-        print(f"  canon drift proposal not filed: {e.__class__.__name__}: {str(e)[:160]}")
+        say(f"  canon drift proposal not filed: {e.__class__.__name__}: {str(e)[:160]}")
 
 
 # Columns that are NOT NULL with a default. A batch where one row sets one
@@ -3873,7 +3913,7 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
             postings.extend(board)
             swept.append(f"{company}:{len(board)}")
         except Exception as e:
-            summary.append(f"board {company}/{slug} failed: {e.__class__.__name__}")
+            summary.append(f"board {private(f'{company}/{slug}')} failed: {e.__class__.__name__}")
     swept_companies = [s.rsplit(":", 1)[0] for s in swept]
     if learned:
         disc.save_cache(cfg, board_cache)
@@ -3904,13 +3944,14 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
                 f"company lane: {lane['top']} top companies, {lane['swept']} boards "
                 f"read, {len(lane['openings'])} roles pass his rules, {added} new to "
                 f"this sweep; {lane['scored']} companies scored for ${lane['usd']:.2f}")
-            summary.extend(f"company lane: {p}" for p in lane["problems"][:3])
+            summary.extend(f"company lane: {p.split(':')[0]}: {private(p.split(':', 1)[-1].strip())}"
+                           for p in lane["problems"][:3])
         except Exception as e:
             summary.append(f"company lane failed: {e.__class__.__name__}: {e}")
     summary.append(
         f"target company boards swept: {len(swept)} ({learned} resolved this "
         f"run); still unreadable: {len(gaps)}"
-        + (f" ({', '.join(sorted(gaps)[:8])})" if gaps else ""))
+        + (f" ({private(', '.join(sorted(gaps)[:8]))})" if gaps else ""))
 
     # The a16z portfolio, as Krish asked on 2026-09-03. The board is a strong
     # company list and a strong ATS finder and a poor job list (25 relevance
@@ -3992,7 +4033,13 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
                        f"excluded by canon 5), {len(board_posts)} family postings, "
                        f"{learned} new ATS boards learned"
                        + (f"; {len(failed)} queries failed" if failed else ""))
+        if a16z.unreadable(board_posts, failed, len(a16z.FAMILY_QUERIES)):
+            source_failed(counts, "the a16z job board")
+            summary.append("FAILED SOURCE: the a16z job board answered and no job "
+                           "could be read on any query, so its page has changed or it "
+                           "refused hunter")
     except Exception as e:
+        source_failed(counts, "the a16z job board")
         summary.append(f"a16z board skipped: {e.__class__.__name__}: {e}")
 
     # Sequoia's portfolio board, as Krish asked on 2026-10-05, and any other
@@ -4017,6 +4064,7 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
                            f"itself (no readable company board)")
         disc.save_cache(cfg, cache)
     except Exception as e:
+        source_failed(counts, "the Sequoia job board")
         summary.append(f"Consider boards skipped: {e.__class__.__name__}: {e}")
 
     # Boards learned from the a16z board or from LinkedIn discovery, swept in
@@ -4089,9 +4137,11 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
                     if attempt == 1:
                         time.sleep(5)
                         continue
+                    source_failed(counts, PAID_SWEEP)
                     summary.append(f"apify linkedin sweep failed to start: {e}")
                     break
                 except Exception as e:
+                    source_failed(counts, PAID_SWEEP)
                     summary.append(
                         f"apify linkedin sweep failed: {e.__class__.__name__}: {e}")
                     break
@@ -4102,7 +4152,32 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
     staged = stage_postings(cfg, canon, sheet, postings, summary,
                             company_declines=company_declines)
     staged["spend_usd"] = counts["spend_usd"]
+    if counts.get("sources_failed"):
+        staged["sources_failed"] = counts["sources_failed"]
     return staged
+
+
+# How the paid sweep is named wherever its failure is told: the review email,
+# the watchdog and Control Center.
+PAID_SWEEP = "the paid LinkedIn sweep"
+
+
+def source_failed(counts: dict, name: str) -> None:
+    """A source that gave this batch nothing because it broke, not because
+    nothing was there. report_run keeps the names, and the watchdog mails him
+    when the same one is missing two batches running."""
+    names = counts.setdefault("sources_failed", [])
+    if name not in names:
+        names.append(name)
+
+
+def source_notes(counts: dict) -> list[str]:
+    names = counts.get("sources_failed") or []
+    if not names:
+        return []
+    return [f"This batch ran without {' and '.join(names)}: "
+            f"{'it' if len(names) == 1 else 'they'} failed, so there are fewer roles "
+            f"here than there should be."]
 
 
 def posting_text(p) -> str:
@@ -4664,7 +4739,7 @@ def stage_postings(cfg: Config, canon: Canon, sheet: Sheet,
                 live, jd, jd_url = fetch_with_retry(fetch, p.ats_slug, p.ats_posting_id)
             except Exception as e:
                 summary.append(f"resolve failed, recorded unresolved: "
-                               f"{p.company}/{p.title!r}: {e.__class__.__name__}")
+                               f"{private(f'{p.company}/{p.title!r}')}: {e.__class__.__name__}")
                 fetch = None
         if not fetch and posting_text(p):
             # The LinkedIn sweep already carries the full description. Until
@@ -4921,7 +4996,7 @@ def stage_postings(cfg: Config, canon: Canon, sheet: Sheet,
         summary.append(
             f"G14 blocked {len(counts['g14_blocked'])} posting(s) at companies "
             f"scoring below {COMPANY_FLOOR:g}: "
-            + ", ".join(sorted(set(counts["g14_blocked"]))[:6]))
+            + private(", ".join(sorted(set(counts["g14_blocked"]))[:6])))
 
     if staged_rows and judge_decided:
         new_rows = [make_row(company=role.company, role=role.title,
@@ -4986,7 +5061,7 @@ def stage_postings(cfg: Config, canon: Canon, sheet: Sheet,
                 summary.append(
                     f"{len(newcomers)} slot(s) went to companies hunter has "
                     f"never staged before, scoring {DISCOVERY_FLOOR:g} or more: "
-                    + ", ".join(sorted({e[0].company for e in newcomers})))
+                    + private(", ".join(sorted({e[0].company for e in newcomers}))))
             staged_rows = head
             summary.append(
                 f"staging capped at {cap}: {held} more role(s) passed every "
@@ -5137,9 +5212,9 @@ def cmd_stage_sent(path: str, *, apply: bool = False, company: str = "") -> int:
     summary: list[str] = []
     got = refused + stage_sent(cfg, canon, sheet, items, summary, apply=apply)
     for g in got:
-        print(f"{g['job_id']}: {g['outcome']}")
+        say(f"{g['job_id']}: {g['outcome']}")
     for line in summary:
-        print(line)
+        say(line)
     return 0 if not refused and all("read back" in g["outcome"] or "already" in g["outcome"]
                                     or not apply for g in got) else 1
 
@@ -5192,11 +5267,11 @@ def cmd_stage_picks(job_ids: str, *, apply: bool = False) -> int:
     summary: list[str] = []
     got = stage_sent(cfg, canon, sheet, items, summary, apply=apply, source="")
     for g in missing + refused + got:
-        print(f"{g['job_id']}: {g['outcome']}")
+        say(f"{g['job_id']}: {g['outcome']}")
     for line in summary:
-        print(line)
+        say(line)
     if not apply:
-        print("dry run. add --apply to stage")
+        say("dry run. add --apply to stage")
     return 0 if not (missing or refused) and all(
         "read back" in g["outcome"] or "already" in g["outcome"] or not apply
         for g in got) else 1
@@ -5232,14 +5307,14 @@ def cmd_rerank(apply: bool = False) -> int:
             jd_text=d.get("jd_text") or "", judge_answers=d.get("judge_answers"), judge_fit=fit),
             "his": r["score"], "ai_score": r.get("ai_score_then"), "judge_fit": fit})
     got = rankscore.holdout(rows)
-    print(f"rerank: {got['n']} later scores, Spearman against his score: new "
+    say(f"rerank: {got['n']} later scores, Spearman against his score: new "
           f"{got['new']:.2f}, AI Score {got['ai_score']:.2f}, judge fit {got['judge']:.2f}")
     if got["new"] <= got["ai_score"] + 0.2 or got["new"] < 0.3:
-        print("rerank: the new order does not beat the AI Score by enough; nothing changed")
+        say("rerank: the new order does not beat the AI Score by enough; nothing changed")
         return 0
     model = rankscore.fit_his([r["x"] for r in rows], [float(r["his"]) for r in rows])
     if not apply:
-        print(f"rerank: would switch on a model fitted to {len(rows)} scores (dry run)")
+        say(f"rerank: would switch on a model fitted to {len(rows)} scores (dry run)")
         return 0
     rankscore.store(cfg, model)
     pipe = sheet.read_pipeline(canon.sheet_headers)
@@ -5264,12 +5339,12 @@ def cmd_rerank(apply: bool = False) -> int:
                                     why_it_fits=p.cell(sheet_mod.AI_WHY))
         except SheetError as e:
             failed += 1
-            print(f"rerank: row {p.row_number} not rescored ({str(e)[:80]})")
+            say(f"rerank: row {p.row_number} not rescored ({str(e)[:80]})")
             continue
         db_patch(cfg, "hunter_seen_roles", {"job_id": d["job_id"]}, {"score": new})
         changed += 1
     sheet.sort_by_score()
-    print(f"rerank: switched on; {changed} row(s) rescored and read back, {same} unchanged, "
+    say(f"rerank: switched on; {changed} row(s) rescored and read back, {same} unchanged, "
           f"{failed} refused, {unknown} with no record left as they were; Pipeline sorted")
     return 0
 
@@ -5388,8 +5463,22 @@ def sync_applied_state(cfg: Config, sheet: Sheet, canon: Canon) -> dict:
             continue
         patch = {"application_state": label}
         if when:
-            patch["applied_at"] = when
-        db_patch(cfg, "hunter_seen_roles", {"job_id": job_id}, patch)
+            # A cell he typed can hold any words, and the column takes only a
+            # date. One such row stopped the whole sync at itself, every batch.
+            day = sheet_mod.iso_date(when)
+            try:
+                patch["applied_at"] = datetime.datetime.fromisoformat(
+                    day.replace("Z", "+00:00")).isoformat()
+            except ValueError:
+                out["undated"] = out.get("undated", 0) + 1
+        try:
+            db_patch(cfg, "hunter_seen_roles", {"job_id": job_id}, patch)
+        except requests.HTTPError as e:
+            # The next role is still written, and this one is counted.
+            out["refused"] = out.get("refused", 0) + 1
+            say(f"applied state: one role was refused by the database "
+                f"({getattr(e.response, 'status_code', '?')})")
+            continue
         out["written"] += 1
     return out
 
@@ -5703,8 +5792,8 @@ def leave_step(cfg: Config, canon: Canon, sheet: Sheet, summary: list[str], *,
         left = [r for r in pipe_now if leave_mod.should_leave(r, None)]
         if left:
             summary.append(f"leave: {len(left)} decided row(s) still on Pipeline after "
-                           f"the move: " + "; ".join(f"{r.company} / {r.role}"
-                                                     for r in left[:5]))
+                           f"the move: " + private("; ".join(f"{r.company} / {r.role}"
+                                                             for r in left[:5])))
     # What stays on Pipeline: re-read after a move, and in a dry run every
     # row the plan does not move.
     staying = pipe_now if apply else [r for r in rows if not any(r is m for m, _ in moves)]
@@ -6271,7 +6360,7 @@ def cmd_posted_refresh(apply: bool = False) -> int:
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     got = refresh_posted(cfg, sheet, sheet.read_pipeline(canon.sheet_headers),
                          today=TODAY(), apply=apply)
-    print(f"posted: {got['rows']} row(s), {got['written']} written, {got['same']} "
+    say(f"posted: {got['rows']} row(s), {got['written']} written, {got['same']} "
           f"already right, {got['unknown']} unknown, {got['failed']} refused"
           + ("" if apply else " (dry run)"))
     return 1 if got["failed"] else 0
@@ -6362,7 +6451,7 @@ def settle_step(cfg: Config, canon: Canon, sheet: Sheet,
                 if (r.cell("Application Status") or "").strip() != sheet_mod.APPLIED_STATUS:
                     sheet.mark_applied(r.row_number, when=today)
             except Exception as e:
-                summary.append(f"settle: {r.company} / {r.role}: Application Status "
+                summary.append(f"settle: {private(f'{r.company} / {r.role}')}: Application Status "
                                f"not written ({e.__class__.__name__}: {e})")
                 continue
         out["applied"] += 1
@@ -6386,8 +6475,8 @@ def settle_step(cfg: Config, canon: Canon, sheet: Sheet,
                 if verdicts.parse(r.verdict)[0] in ("applied", "rejection")]
         if left:
             summary.append(f"settle: {len(left)} decided row(s) still on Pipeline "
-                           f"after the archive: " + "; ".join(
-                               f"{r.company} / {r.role}" for r in left[:5]))
+                           f"after the archive: " + private("; ".join(
+                               f"{r.company} / {r.role}" for r in left[:5])))
     summary.append(
         f"settle: {out['decided']} decided, {out['verdicts']} verdict(s) recorded, "
         f"{out['amendments']} edit(s) read, {out['applied']} marked applied, "
@@ -6407,7 +6496,7 @@ def cmd_judge_eval(dev: bool = False, threshold: int | None = None,
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     result = judge_eval.run(cfg, sheet, canon, dev=dev, threshold=threshold,
                             replicas=replicas)
-    print("\n".join(judge_eval.report(result)))
+    say("\n".join(judge_eval.report(result)))
     return 0
 
 
@@ -6420,10 +6509,10 @@ def cmd_screen_eval() -> int:
     rows = screen.record(cfg)
     result = screen.evaluate(rows, screen.cutoffs(rows))
     for w in result["windows"]:
-        print(f"screen-eval from {w['from']}: trained on {w['trained_on']}, cut "
+        say(f"screen-eval from {w['from']}: trained on {w['trained_on']}, cut "
               f"{w['screened']} of {w['screened_of']} ({w['share']:.0%}); presents lost "
               f"{w['presents_lost']}, his wants lost {w['wants_lost']}")
-    print(json.dumps(result, indent=1))
+    say(json.dumps(result, indent=1))
     return 0
 
 
@@ -6436,11 +6525,11 @@ def cmd_blind_set(refresh: bool = False) -> int:
     if refresh:
         rec = blindset.refresh(cfg, sheet, canon)
         weak = [p["company"] for p in rec["picks"] if p.get("case_problems")]
-        print(f"blind set: {len(rec['picks'])} roles rewritten as a Pipeline tab; "
-              f"{len(weak)} without a grounded case" + (f" ({', '.join(weak)})" if weak else ""))
+        say(f"blind set: {len(rec['picks'])} roles rewritten as a Pipeline tab; "
+              f"{len(weak)} without a grounded case" + (f" ({private(', '.join(weak))})" if weak else ""))
         return 0
     rec = blindset.draw(cfg, sheet, canon)
-    print(f"blind set: {len(rec['picks'])} roles on the {blindset.TAB} tab, drawn from "
+    say(f"blind set: {len(rec['picks'])} roles on the {blindset.TAB} tab, drawn from "
           f"{rec['judged']} judged of {rec['pool']} blocked, ${rec['usd']:.2f}; "
           f"strata {rec['strata']}")
     return 0
@@ -6451,7 +6540,7 @@ def cmd_blind_eval(apply: bool = False) -> int:
     Pipeline. Quiet when there is no blind set."""
     from . import blindset
     if not blindset.RECORD.exists():
-        print("blind set: none drawn")
+        say("blind set: none drawn")
         return 0
     record = json.loads(blindset.RECORD.read_text())
     cfg, canon = build_context()
@@ -6459,12 +6548,12 @@ def cmd_blind_eval(apply: bool = False) -> int:
     try:
         labels = blindset.read(sheet)
     except Exception as e:
-        print(f"blind set: the {blindset.TAB} tab could not be read ({e.__class__.__name__})")
+        say(f"blind set: the {blindset.TAB} tab could not be read ({e.__class__.__name__})")
         return 0
-    print("\n".join(blindset.report(record, blindset.evaluate(record, labels))))
+    say("\n".join(blindset.report(record, blindset.evaluate(record, labels))))
     if apply:
         moved = blindset.apply_yes(cfg, sheet, record, labels)
-        print(f"blind set: {len(moved)} Yes role(s) moved onto Pipeline")
+        say(f"blind set: {len(moved)} Yes role(s) moved onto Pipeline")
     return 0
 
 
@@ -6492,10 +6581,10 @@ def cmd_settle(apply: bool = False) -> int:
     # decided, as it did on every hourly run after he inserted his columns.
     columns_ok = True
     try:
-        print(archive_columns_step(sheet, apply=apply))
+        say(archive_columns_step(sheet, apply=apply))
     except Exception as e:
         columns_ok = False
-        print(f"{config_mod.ARCHIVE_TAB} columns NOT checked: "
+        say(f"{config_mod.ARCHIVE_TAB} columns NOT checked: "
               f"{e.__class__.__name__}: {e}")
     # Before settle, which moves a Declined row off Pipeline: a package his
     # score built is withdrawn while its row is still where it can be read.
@@ -6519,9 +6608,9 @@ def cmd_settle(apply: bool = False) -> int:
         # The class only: a move's error names the row it refused, and a row
         # his score moves is a row he scored.
         summary.append(f"leave pass failed: {e.__class__.__name__}")
-    print("\n".join(summary))
+    say("\n".join(summary))
     if not apply and out["decided"]:
-        print("dry run. add --apply to record and move these rows")
+        say("dry run. add --apply to record and move these rows")
     return 0 if columns_ok and withdrawals_ok and leave_ok else 1
 
 
@@ -6787,7 +6876,7 @@ def cmd_process(max_packages: int = 0, retry_dead: bool = False) -> int:
                        spend_usd=0.0, summary_line=_process_line(counts) if not failed
                        else "process failed", error=run_error)
         except Exception as e:
-            print(f"run reporting failed: {e}")
+            say(f"run reporting failed: {e}")
         # What the run's model calls cost, by job, read from what each call
         # reported. The judge's own rows are already in the ledger; the rest
         # are written here.
@@ -6801,10 +6890,10 @@ def cmd_process(max_packages: int = 0, retry_dead: bool = False) -> int:
             summary.append(f"spend: ledger not written ({e.__class__.__name__})")
         try:
             cfg2 = load()
-            send_summary(cfg2, "\n".join(summary))
+            send_summary(cfg2, summary.closing())
         except Exception as e:
-            print(f"notify failed: {e}")
-            print("\n".join(summary))
+            say(f"notify failed: {e}")
+            say(summary.closing())
     return 1 if failed else 0
 
 
@@ -6858,7 +6947,7 @@ def cmd_run() -> int:
         # 2026-09-19, so roles sat unjudged because nobody knew they existed.
         try:
             fresh = sheet.read_pipeline(canon.sheet_headers)
-            notes = []
+            notes = source_notes(counts)
             if pcounts.get("still_broken"):
                 notes.append(f"{pcounts['still_broken']} sheet problem(s) hunter "
                              f"could not repair on its own; see the run log.")
@@ -6895,7 +6984,7 @@ def cmd_run() -> int:
                        summary_line=_status_line(counts, failed),
                        error=run_error)
         except Exception as e:
-            print(f"run reporting failed: {e}")
+            say(f"run reporting failed: {e}")
         # What the run's model calls cost, by job, read from what each call
         # reported. The judge's own rows are already in the ledger; the rest
         # are written here.
@@ -6909,10 +6998,10 @@ def cmd_run() -> int:
             summary.append(f"spend: ledger not written ({e.__class__.__name__})")
         try:
             cfg2 = load()
-            send_summary(cfg2, "\n".join(summary))
+            send_summary(cfg2, summary.closing())
         except Exception as e:
-            print(f"notify failed: {e}")
-            print("\n".join(summary))
+            say(f"notify failed: {e}")
+            say(summary.closing())
     return 1 if failed else 0
 
 
@@ -6932,12 +7021,12 @@ def cmd_spend(days: int = 31) -> int:
         n, usd = by_day.get(key, (0, 0.0))
         by_day[key] = (n + 1, usd + float(r.get("usd") or 0))
     total = sum(u for _, u in by_day.values())
-    print(f"model spend recorded in the last {days} days: ${total:.2f} "
+    say(f"model spend recorded in the last {days} days: ${total:.2f} "
           f"in {len(rows)} call(s)")
     for (day, purpose, model), (n, usd) in sorted(by_day.items()):
-        print(f"  {day}  {purpose:<13} {model:<20} {n:>4} call(s)  ${usd:.2f}")
+        say_open(f"  {day}  {purpose:<13} {model:<20} {n:>4} call(s)  ${usd:.2f}")
     stop = spend.over_budget(cfg)
-    print(stop or f"under this month's ceiling "
+    say(stop or f"under this month's ceiling "
                   f"(hunter_llm_max_usd_per_month, default ${spend.DEFAULT_MONTH_CAP})")
     # Control Center drafts approaches for the cards hunter lands in
     # pilot_deals, on its own key. It meters every call in meter_daily; read it
@@ -6949,10 +7038,10 @@ def cmd_spend(days: int = 31) -> int:
             "day": f"gte.{since[:10]}", "limit": ALL_ROWS})
         cc_usd = sum(float(r.get("usd") or 0) for r in cc)
         cc_runs = sum(int(r.get("runs") or 0) for r in cc)
-        print(f"Control Center pilot drafting, same window: ${cc_usd:.2f} in "
+        say(f"Control Center pilot drafting, same window: ${cc_usd:.2f} in "
               f"{cc_runs} call(s) (meter_daily, its own key, outside this ceiling)")
     except Exception as e:
-        print(f"Control Center pilot drafting: not read ({e.__class__.__name__})")
+        say(f"Control Center pilot drafting: not read ({e.__class__.__name__})")
     return 0
 
 
@@ -6980,33 +7069,33 @@ def cmd_bank_check() -> int:
         return sheet.read_tab_formulas(f"{tab}!A1:Z400")
 
     bank = load_bank(read_tab)
-    print(f"answer bank: {len(bank.entries)} rows in {INFO_TAB!r}, "
+    say(f"answer bank: {len(bank.entries)} rows in {INFO_TAB!r}, "
           f"{len(bank.profile)} facts in {PROFILE_TAB!r}, "
           f"{len(bank.interview)} answers in {INTERVIEW_TAB!r}")
-    print(f"voice rules: {len(bank.banned_phrases)} banned phrases, "
+    say(f"voice rules: {len(bank.banned_phrases)} banned phrases, "
           f"{len(bank.positioning_rules)} positioning rules, "
           f"{len(bank.why_company_slots)} why-this-company slots")
 
     blocking = bank.blocking
-    print(f"\nstill empty and declared as needed: {len(blocking)}")
+    say(f"\nstill empty and declared as needed: {len(blocking)}")
     for e in sorted(blocking, key=lambda x: (x.section, x.field_name)):
         note = f"  ({e.notes})" if e.notes else ""
-        print(f"  {e.section} {e.field_name}{note}")
+        say(f"  {e.section} {e.field_name}{note}")
 
     dashes = bank.em_dash_cells
-    print(f"\ncells whose stored value carries an em dash: {len(dashes)}")
+    say(f"\ncells whose stored value carries an em dash: {len(dashes)}")
     for e in sorted(dashes, key=lambda x: x.field_name):
-        print(f"  {e.field_name}")
-        print(f"    stored:    {e.raw_value[:90]}")
-        print(f"    used as:   {e.value[:90]}")
+        say(f"  {e.field_name}")
+        say(f"    stored:    {e.raw_value[:90]}")
+        say(f"    used as:   {e.value[:90]}")
     if dashes:
-        print("  hunter substitutes on read so an application is never blocked; "
+        say("  hunter substitutes on read so an application is never blocked; "
               "fix the cells to stop the substitution.")
 
     sens = bank.sensitive
-    print(f"\nnever auto filled, Krish's to give: {len(sens)}")
+    say(f"\nnever auto filled, Krish's to give: {len(sens)}")
     for e in sorted(sens, key=lambda x: x.field_name):
-        print(f"  {e.field_name}: {e.value or '(empty)'}")
+        say(f"  {e.field_name}: {e.value or '(empty)'}")
 
     # Canon 9.9: a superseded artifact ID must not linger anywhere as current.
     current = {config_mod.CV_MASTER_ID, config_mod.LETTER_MASTER_ID}
@@ -7019,11 +7108,11 @@ def cmd_bank_check() -> int:
                     or "letter" in entry.field_name.lower()
                     or "template" in entry.field_name.lower()):
                 stale.append((entry.field_name, doc_id))
-    print(f"\nmaster doc pointers that are not canon 9.9 current: {len(stale)}")
+    say(f"\nmaster doc pointers that are not canon 9.9 current: {len(stale)}")
     for name, doc_id in stale:
-        print(f"  {name}: {doc_id}")
+        say(f"  {name}: {doc_id}")
     if stale:
-        print(f"  canon 9.9 current: CV {config_mod.CV_MASTER_ID}, "
+        say(f"  canon 9.9 current: CV {config_mod.CV_MASTER_ID}, "
               f"letter {config_mod.LETTER_MASTER_ID}")
     return 0
 
@@ -7050,7 +7139,7 @@ def cmd_audit_forms(apply: bool = False, limit: int = 0) -> int:
     todo = [r for r in rows if verdicts.parse(r.verdict)[0] == "go"]
     if limit:
         todo = todo[:limit]
-    print(f"auditing {len(todo)} Yes rows against {len(bank.entries)} stored answers"
+    say(f"auditing {len(todo)} Yes rows against {len(bank.entries)} stored answers"
           f"{'' if apply else ' (dry run, pass --apply to write)'}\n")
 
     buckets: dict[str, list[str]] = {}
@@ -7061,30 +7150,30 @@ def cmd_audit_forms(apply: bool = False, limit: int = 0) -> int:
         try:
             spec = form_for(url, board_key)
         except Exception as e:
-            print(f"  {company[:24]:<26} form read failed: {e.__class__.__name__}: {e}")
+            say(f"  {company[:24]:<26} form read failed: {e.__class__.__name__}: {e}")
             continue
         result = audit_mod.audit(
             spec, bank, account_required=account_required(spec),
             role_location=r.cell("Location"))
         buckets.setdefault(result.autonomy_score, []).append(company)
-        print(f"  {company[:24]:<26} {result.application_format:<15} "
+        say(f"  {company[:24]:<26} {result.application_format:<15} "
               f"{result.form_complexity:<8} {result.autonomy_score:<18} "
               f"{result.additional_questions}")
         for item in result.unresolved:
-            print(f"      unresolved: {item}")
+            say(f"      unresolved: {item}")
         for item in result.flagged:
-            print(f"      flagged:    {item}")
+            say(f"      flagged:    {item}")
         if apply:
             sheet.update_form_audit(r.row_number, result.cells())
             wrote += 1
 
-    print("\nby autonomy:")
+    say("\nby autonomy:")
     for score in audit_mod.AUTONOMIES:
         names = buckets.get(score) or []
         if names:
-            print(f"  {score:<18} {len(names):>2}  {', '.join(sorted(names))}")
+            say(f"  {score:<18} {len(names):>2}  {', '.join(sorted(names))}")
     if apply:
-        print(f"\nwrote the six form-audit columns on {wrote} rows")
+        say(f"\nwrote the six form-audit columns on {wrote} rows")
     return 0
 
 
@@ -7109,15 +7198,15 @@ def cmd_bank_seed(apply: bool = False) -> int:
     private, note = bankseed.private_seeds(cfg)
     changes, problems = bankseed.plan_changes(rows, bankseed.seeds() + private)
 
-    print(f"{INFO_TAB}: {len(rows)} rows read, {len(changes)} cell(s) to write"
+    say(f"{INFO_TAB}: {len(rows)} rows read, {len(changes)} cell(s) to write"
           f"{'' if apply else ' (dry run, pass --apply to write)'}")
-    print(f"{note}\n")
+    say(f"{note}\n")
     for line in bankseed.report_lines(changes, problems):
-        print(line)
+        say(line)
     if apply:
         n = bankseed.apply_changes(sheet, changes)
-        print(f"\nwrote and verified {n} cell(s)")
-        print("re-run: python -m hunter.run simulate")
+        say(f"\nwrote and verified {n} cell(s)")
+        say("re-run: python -m hunter.run simulate")
     return 0
 
 
@@ -7200,7 +7289,7 @@ def leader_note_for(cfg: Config, job_id: str, bank) -> tuple[list, str]:
             letter = compose.parse(d["output"])
             lead, exec_ = letter.leader_note, letter.exec_note
     except Exception as e:
-        print(f"  no leader note ({e.__class__.__name__})")
+        say(f"  no leader note ({e.__class__.__name__})")
     if not lead:
         return [], ""
     try:
@@ -7571,7 +7660,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
     rows = list(chosen) if chosen is not None else db_get(cfg, "hunter_seen_roles", params)
     if not rows:
         count(NOT_BUILT)
-        print("no built packages to send" + (f" for {job_id}" if job_id else ""))
+        say("no built packages to send" + (f" for {job_id}" if job_id else ""))
         return 1
 
     # The sheet decides, not package_status. This query reads a database flag
@@ -7618,10 +7707,10 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             # asking, on his score.
             if mine is None:
                 count("off_pipeline")
-                print("skip: a row no longer on the Pipeline sheet")
+                say("skip: a row no longer on the Pipeline sheet")
             elif router.wants(mine) is None:
                 count("no longer asked for")
-                print("skip: a row that no longer asks for an application")
+                say("skip: a row that no longer asks for an application")
             else:
                 kept.append(r)
         if not kept:
@@ -7635,11 +7724,11 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             count("off_pipeline")
         # A row leaves Pipeline on his score as well as on column A, so which
         # ones did is not said here: the log is public.
-        print(f"skip {len(gone)} package(s) whose row is no longer on the Pipeline sheet")
+        say(f"skip {len(gone)} package(s) whose row is no longer on the Pipeline sheet")
         drop = {r.get("job_id") for r in gone}
         rows = [r for r in rows if r.get("job_id") not in drop]
     if not rows:
-        print("every built package belongs to a row that has left the sheet")
+        say("every built package belongs to a row that has left the sheet")
         return 1
 
     # A package his score built, or one withdrawn when he lowered the score,
@@ -7655,11 +7744,11 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
 
     scored = [r for r in rows if his_score_built(r)]
     if scored and not job_id and chosen is None:
-        print(f"skip {len(scored)} package(s) his Krish Score built: each is sent "
+        say(f"skip {len(scored)} package(s) his Krish Score built: each is sent "
               f"when he presses Prepare on it in Control Center")
         rows = [r for r in rows if not his_score_built(r)]
         if not rows:
-            print("nothing else to send")
+            say("nothing else to send")
             return 0
     elif scored and chosen is None:
         # His row for THIS posting, by its link (_rows_for), never any row of
@@ -7669,7 +7758,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
         if not asking:
             # Said without the role or the score: this log is public.
             count("no longer asked for")
-            print("REFUSING: the row no longer asks for an application, so none "
+            say("REFUSING: the row no longer asks for an application, so none "
                   "is prepared")
             return 1
     if job_id and chosen is None and leave_mod.in_canon(canon):
@@ -7686,7 +7775,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
                       and not any(router.wants(x) for x in _rows_for(r, srows))]
         if taken_back:
             count(TAKEN_BACK)
-            print("REFUSING: his score has since taken this Yes back, so no "
+            say("REFUSING: his score has since taken this Yes back, so no "
                   "application is prepared")
             return 1
     if not job_id and chosen is None:
@@ -7698,11 +7787,11 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
         if len(asked) < len(rows):
             for _ in range(len(rows) - len(asked)):
                 count("no longer asked for")
-            print(f"skip {len(rows) - len(asked)} package(s) whose row no longer asks "
+            say(f"skip {len(rows) - len(asked)} package(s) whose row no longer asks "
                   f"for an application")
             rows = asked
             if not rows:
-                print("nothing else to send")
+                say("nothing else to send")
                 return 0
 
     # His house style (package/style.py), on every path that sends: the bulk
@@ -7715,7 +7804,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
     if old:
         for _ in old:
             count(style_mod.OLD_STYLE)
-        print(f"skip {len(old)} package(s) {style_mod.OLD_STYLE}: none is sent "
+        say(f"skip {len(old)} package(s) {style_mod.OLD_STYLE}: none is sent "
               f"until it is rebuilt in it")
         rows = [r for r in rows if style_mod.stamped(r)]
         if not rows:
@@ -7727,7 +7816,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
         # The class only: an address refused by the allow-list is named in
         # the message.
         failed_as(e)
-        print(f"REFUSING: his mailbox could not be read ({e.__class__.__name__})")
+        say(f"REFUSING: his mailbox could not be read ({e.__class__.__name__})")
         return 1
     bank = _answer_bank(sheet)
     oauth = GoogleOAuth(cfg)
@@ -7751,7 +7840,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
         if key and key in taken:
             count("taken")
             # The state, never the token: a token is half of the open link.
-            print(f"skip {row['job_id']}: an approval is already "
+            say(f"skip {row['job_id']}: an approval is already "
                   f"{taken[key][1]} for this same posting")
             continue
         # One posting must never take the batch with it. On 2026-09-20 a
@@ -7772,7 +7861,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             # The class only: a message from the fill plan can carry a
             # field value, an answer of his or an essay.
             failed.append(f"{row['job_id']}: {e.__class__.__name__}")
-            print(f"  SKIPPED {row['job_id']}: {e.__class__.__name__}")
+            say_open(f"  SKIPPED {row['job_id']}: {e.__class__.__name__}")
             continue
         token = approval.new_token(row["job_id"])
         if key:
@@ -7792,7 +7881,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
                 failed_as(e)
                 failed.append(f"{row['job_id']}: the documents could not be exported "
                               f"({e.__class__.__name__})")
-                print(f"  SKIPPED {row['job_id']}: the documents could not be exported "
+                say_open(f"  SKIPPED {row['job_id']}: the documents could not be exported "
                       f"({e.__class__.__name__})")
                 taken.pop(key, None)
                 continue
@@ -7836,7 +7925,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
                 shot_name = f"form_{slugify(role.company)}.png"
                 attachments.append((shot_name, pv["png"]))
             if pv["blocker"] or pv["error"]:
-                print("  form not filled in advance")
+                say_open("  form not filled in advance")
 
         # What the extension will put into the form. Built from the same plan and
         # the same documents the picture above was taken from, so what he sees in
@@ -7848,7 +7937,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
                                     names=attachment_names, bank=bank)
         except Exception as e:
             pay, open_key = None, ""
-            print(f"  no fill payload for this one ({e.__class__.__name__})")
+            say_open(f"  no fill payload for this one ({e.__class__.__name__})")
         open_url = (f"{pay['url']}#hunter={token}.{open_key}" if pay else "")
 
         outreach, reply_email = leader_note_for(cfg, row["job_id"], bank)
@@ -7874,13 +7963,13 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             # the text part was dropping notes.
             notes=plan.notes + form_notes)
 
-        print(f"  application built: fields {len(plan.fields)}, essays "
+        say_open(f"  application built: fields {len(plan.fields)}, essays "
               f"{len(plan.essays or {})}, blocking {len(plan.blocking)}, flagged "
               f"{len(plan.flagged)}, attachments "
               f"{'one merged file' if merged_name else 'two links'}")
         if not apply:
             count("dry")
-            print("  (dry run, no token minted. pass --apply to send)")
+            say_open("  (dry run, no token minted. pass --apply to send)")
             continue
         if not plan.readable or not plan.fields:
             # A posting the board no longer serves is gone, not pending. Leaving
@@ -7899,7 +7988,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             # avoid. account_required already drew the distinction and this
             # branch ignored it.
             why = plan.notes[0] if plan.notes else "the form could not be read"
-            print("  REFUSING to send: the form could not be read")
+            say_open("  REFUSING to send: the form could not be read")
             # Whether the POSTING has gone is a separate question from whether
             # its form could be parsed, and it is asked of the board rather
             # than guessed from the parse. A first attempt at this listed the
@@ -7917,7 +8006,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             # The employer's own page, never LinkedIn's page about it,
             # whenever hunter has it: "Apply on LinkedIn" only sent him there.
             where = row.get("employer_url") or plan.jd_url or row.get("url") or "the posting"
-            print(f"    the row stays: hunter could not read the form, and the "
+            say_open(f"    the row stays: hunter could not read the form, and the "
                   f"posting is {'still live' if gone is False else 'not known to be gone'}. "
                   f"Apply by hand from the email")
             # Send him the application anyway. It was written, gated and built;
@@ -7935,14 +8024,14 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
                         count(NOT_SENT)
                         failed.append(f"{row['job_id']}: the documents were not "
                                       f"emailed (no mail channel)")
-                        print("    the documents were not emailed (no mail channel)")
+                        say_open("    the documents were not emailed (no mail channel)")
                         continue
-                    print("    documents emailed to him to apply by hand")
+                    say_open("    documents emailed to him to apply by hand")
                 except Exception as e:
                     # The send failing IS a failure: the application did not
                     # reach him, which is the only thing this step is for.
                     # Only a delivered one is allowed to keep the run green.
-                    print(f"    could not email the documents ({e.__class__.__name__})")
+                    say_open(f"    could not email the documents ({e.__class__.__name__})")
                     failed_as(e)
                     failed.append(f"{row['job_id']}: documents could not be "
                                   f"emailed: {e.__class__.__name__}")
@@ -7950,7 +8039,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             count(BY_HAND)
             note = mark_prepared(cfg, row, BY_HAND)
             if note:
-                print(note)
+                say(note)
             by_hand.append(f"{row['job_id']}: {plan.ats} form cannot be "
                            f"filled automatically, documents emailed")
             continue
@@ -7962,15 +8051,15 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             # with those boxes blank, and the routine's answers would arrive
             # for an application already waiting. The drafts step asks for
             # Prepare again once they pass (drafts.essays_ready).
-            print(f"  HOLDING: {len(held)} open question(s) not yet answered by the "
+            say_open(f"  HOLDING: {len(held)} open question(s) not yet answered by the "
                   f"writing routine")
             count(ESSAY_STUCK if any(STUCK in n for n in held) else ESSAY_QUEUED)
             note = mark_prepared(cfg, row, ESSAY_NOT_DRAFTED)
             if note:
-                print(note)
+                say(note)
             continue
         if not plan.ready:
-            print(f"  REFUSING to send: {len(plan.blocking)} required field(s) "
+            say_open(f"  REFUSING to send: {len(plan.blocking)} required field(s) "
                   f"have no answer")
             # Marked as dealt with for good only when every missing answer
             # is one his answer bank has to give, and against that bank, so
@@ -7991,7 +8080,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
                 count(ESSAY_NOT_DRAFTED)
                 note = mark_prepared(cfg, row, ESSAY_NOT_DRAFTED)
                 if note:
-                    print(note)
+                    say(note)
                 continue
             count(REFUSED_BLOCKING)
             asked = missing_questions(plan)
@@ -8000,7 +8089,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
                               "job_id": row.get("job_id") or "", "questions": asked})
             note = mark_prepared(cfg, row, REFUSED_BLOCKING, bank=bank)
             if note:
-                print(note)
+                say(note)
             continue
         # The send and the token's record, each by class only on failure: a
         # Gmail error quotes its response, an address refused names it, and
@@ -8015,7 +8104,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             failed_as(e)
             failed.append(f"{row['job_id']}: the Apply email was not sent "
                           f"({e.__class__.__name__})")
-            print(f"  the Apply email was not sent ({e.__class__.__name__})")
+            say_open(f"  the Apply email was not sent ({e.__class__.__name__})")
             taken.pop(key, None)
             continue
         if not (out or {}).get("sent"):
@@ -8024,7 +8113,7 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             # exist, and every later Prepare would say one is waiting.
             count(NOT_SENT)
             failed.append(f"{row['job_id']}: the Apply email was not sent (no mail channel)")
-            print("  the Apply email was not sent (no mail channel)")
+            say_open("  the Apply email was not sent (no mail channel)")
             taken.pop(key, None)
             continue
         try:
@@ -8039,42 +8128,42 @@ def cmd_approvals(apply: bool = False, job_id: str = "", prefill: bool = True, *
             count(SENT_UNRECORDED)
             failed.append(f"{row['job_id']}: the Apply email went, and its approval "
                           f"was not recorded ({e.__class__.__name__})")
-            print(f"  the Apply email went, and its approval was not recorded "
+            say_open(f"  the Apply email went, and its approval was not recorded "
                   f"({e.__class__.__name__})")
             continue
         try:
             db_patch(cfg, approval.TABLE, {"token": token},
                      {"fill_payload": pay, "open_key": open_key})
         except Exception as e:
-            print(f"  could not store the fill payload ({e.__class__.__name__})")
+            say_open(f"  could not store the fill payload ({e.__class__.__name__})")
         sent += 1
         count("sent")
-        print(f"  Apply email sent: 1, fields {len(plan.fields)}, essays "
+        say_open(f"  Apply email sent: 1, fields {len(plan.fields)}, essays "
               f"{len(plan.essays or {})}")
     if apply:
-        print(f"\n{sent} approval email(s) sent")
+        say(f"\n{sent} approval email(s) sent")
     if failed:
-        print(f"\n{len(failed)} posting(s) could not be prepared, and the rest "
+        say(f"\n{len(failed)} posting(s) could not be prepared, and the rest "
               f"were sent anyway:")
         for line in failed:
-            print(f"  {line}")
+            say_open(f"  {line}")
     if by_hand:
-        print(f"\n{len(by_hand)} posting(s) hunter cannot fill; the documents "
+        say(f"\n{len(by_hand)} posting(s) hunter cannot fill; the documents "
               f"were emailed so he can apply himself:")
         for line in by_hand:
-            print(f"  {line}")
+            say_open(f"  {line}")
     if missing is not None:
         missing.extend(found)
     elif apply and found:
         try:
             if record_missing_answers(cfg, found):
                 count(MISSING_RECORDED)
-                print(f"\nthe missing questions for {len(found)} posting(s) were recorded "
+                say(f"\nthe missing questions for {len(found)} posting(s) were recorded "
                       f"for him to answer in chat")
             else:
-                print("\nthe missing questions did not read back")
+                say("\nthe missing questions did not read back")
         except Exception as e:
-            print(f"\nthe missing questions were not recorded ({e.__class__.__name__})")
+            say(f"\nthe missing questions were not recorded ({e.__class__.__name__})")
     # A failure that stopped an application reaching him is a failing run, but
     # only after every one that could be sent has been. A role he was sent the
     # documents for is NOT a failure: it reached him, which is the whole job,
@@ -8899,37 +8988,37 @@ def cmd_rebuild_packages(apply: bool = False, max_builds: int = 0, job_id: str =
         # The class only. A Supabase error's message carries the request URL,
         # and these requests name every target by job id: roles he scored 7
         # or more or said Yes to, in a log that is public.
-        print(f"rebuild: the targets could not be read ({e.__class__.__name__}); "
+        say(f"rebuild: the targets could not be read ({e.__class__.__name__}); "
               f"nothing built")
         return 1
     for line in rebuild_lines(rep, apply=apply, cap=max_builds, style=(reason == "style")):
-        print(line)
+        say(line)
     if apply and rep.get("form_opened"):
         try:
             if record_missing_answers(cfg, rep["form_opened"]):
-                print(f"rebuild: {len(rep['form_opened'])} opened form(s) on an older package "
+                say(f"rebuild: {len(rep['form_opened'])} opened form(s) on an older package "
                       f"recorded as a question for him")
         except Exception as e:
-            print(f"rebuild: opened forms not recorded ({e.__class__.__name__})")
+            say(f"rebuild: opened forms not recorded ({e.__class__.__name__})")
     if not apply or not targets:
         return 0
     if style_mod.builds_paused():
-        print(f"rebuild: waiting, {style_mod.PAUSED}; nothing built")
+        say(f"rebuild: waiting, {style_mod.PAUSED}; nothing built")
         return 0
     if not rep.get("view_column", True):
         # A rebuild that cannot be recorded as carrying his reasons would be
         # chosen again by the next run, and paid for again, every run.
-        print("rebuild: REFUSING to build until package_his_view exists; apply "
+        say("rebuild: REFUSING to build until package_his_view exists; apply "
               "migration cc6 first")
         return 1
     stop = spend.over_budget(cfg)
     if stop:
-        print(f"rebuild: waiting, {stop}")
+        say(f"rebuild: waiting, {stop}")
         return 0
     may, lines = preflight.gate(preflight.run(cfg))
     if not may:
-        print("\n".join(lines))
-        print("rebuild: preflight failed; nothing built")
+        say("\n".join(lines))
+        say("rebuild: preflight failed; nothing built")
         return 1
     # Neither raises: a declines read that fails degrades to none, and the
     # cache is read off cfg.
@@ -9001,15 +9090,15 @@ def cmd_rebuild_packages(apply: bool = False, max_builds: int = 0, job_id: str =
         disc.save_cache(cfg, cache)
     except Exception:
         pass
-    print(_counts_line("rebuild: done", dict(out)))
+    say(_counts_line("rebuild: done", dict(out)))
     for line in spend.summary():
-        print(line)
+        say(line)
     try:
         line = spend.flush(cfg)
         if line:
-            print(line)
+            say(line)
     except Exception as e:
-        print(f"spend: ledger not written ({e.__class__.__name__})")
+        say(f"spend: ledger not written ({e.__class__.__name__})")
     return 1 if out["failed"] else 0
 
 
@@ -9031,23 +9120,23 @@ def cmd_approvals_wanted(apply: bool = False, max_n: int = 0) -> int:
     # whole batch would be refused for answers it only lacked for the day.
     stop = spend.over_budget(cfg)
     if stop:
-        print(f"prepare: waiting, {stop}")
+        say(f"prepare: waiting, {stop}")
         return 0
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     rep: dict = {}
     try:
         chosen = wanted_for_approval(cfg, sheet, canon, report=rep)
     except Exception as e:
-        print(f"prepare: the roles he wants could not be read ({e.__class__.__name__}); "
+        say(f"prepare: the roles he wants could not be read ({e.__class__.__name__}); "
               f"nothing prepared")
         return 1
     todo = chosen[:max_n] if max_n else chosen
-    print(f"prepare: {rep.get('asked', 0)} row(s) he wants an application for; "
+    say(f"prepare: {rep.get('asked', 0)} row(s) he wants an application for; "
           f"{len(chosen)} built and not yet waiting on him, one per posting"
           + (f"; {len(todo)} this run" if max_n else ""))
-    print(_counts_line("prepare: left alone", rep.get("skips") or {}))
+    say(_counts_line("prepare: left alone", rep.get("skips") or {}))
     if not apply:
-        print("prepare: dry run, nothing prepared and no email sent. add --apply")
+        say("prepare: dry run, nothing prepared and no email sent. add --apply")
         return 0
     tally: Counter = Counter()
     errors: Counter = Counter()
@@ -9068,18 +9157,18 @@ def cmd_approvals_wanted(apply: bool = False, max_n: int = 0) -> int:
                 errors["missing questions not recorded"] += 1
         except Exception as e:
             errors[f"missing questions: {e.__class__.__name__}"] += 1
-    print(_counts_line("prepare: outcome", dict(tally)))
+    say(_counts_line("prepare: outcome", dict(tally)))
     if errors:
-        print(_counts_line("prepare: errors", dict(errors)))
+        say(_counts_line("prepare: errors", dict(errors)))
     # What the essays cost, in counts and dollars (CLAUDE.md 3e).
     for line in spend.summary():
-        print(line)
+        say(line)
     try:
         line = spend.flush(cfg)
         if line:
-            print(line)
+            say(line)
     except Exception as e:
-        print(f"spend: ledger not written ({e.__class__.__name__})")
+        say(f"spend: ledger not written ({e.__class__.__name__})")
     return 1 if tally["failed"] else 0
 
 
@@ -9105,9 +9194,9 @@ def cmd_approvals_drain(apply: bool = False) -> int:
     try:
         replies = inbox.fetch_replies(cfg)
     except inbox.InboxError as e:
-        print(str(e))
+        say(str(e))
         return 1
-    print(f"{len(replies)} message(s) carrying a token"
+    say(f"{len(replies)} message(s) carrying a token"
           f"{'' if apply else ' (dry run, pass --apply to act)'}\n")
     acted = 0
     errors = 0
@@ -9122,14 +9211,14 @@ def cmd_approvals_drain(apply: bool = False) -> int:
             # The job, never the token (half of the open link to his filled form),
             # and his own words on an approve or an amend only as a length: this
             # log is public. A skip or a reject says why in hunter's words.
-            print(f"{action.upper():<8} {row.get('job_id') or 'no approval row'}")
+            say(f"{action.upper():<8} {row.get('job_id') or 'no approval row'}")
             if detail and action in ("approve", "amend"):
-                print(f"         his reply carries {len(detail)} characters of feedback")
+                say_open(f"         his reply carries {len(detail)} characters of feedback")
             elif detail and action == "skip":
-                print(f"         {detail[:300]}")
+                say_open(f"         {detail[:300]}")
             elif action == "reject":
                 # Not the sender's address: only that it was not acted on.
-                print("         not acted on: not from him, or no APPROVE and no feedback")
+                say_open("         not acted on: not from him, or no APPROVE and no feedback")
             if action == "skip":
                 continue
             if action == "reject":
@@ -9148,7 +9237,7 @@ def cmd_approvals_drain(apply: bool = False) -> int:
                 acted += 1
                 # Approved. He opens the filled form from Control Center or the
                 # email and his extension fills it. Nothing here presses anything.
-                print("         approved; open it from Control Center or the email")
+                say_open("         approved; open it from Control Center or the email")
                 continue
 
             # amend. His own edits to the documents first: the rebuild links
@@ -9156,10 +9245,10 @@ def cmd_approvals_drain(apply: bool = False) -> int:
             # read again. Counts only: the pair is his letter.
             kept, note = keep_his_edits(cfg, sheet, canon, row.get("job_id") or "")
             if kept:
-                print(f"         his edits to {kept} document(s) kept before anything "
+                say_open(f"         his edits to {kept} document(s) kept before anything "
                       f"replaces them")
             if note:
-                print("         " + note)
+                say_open("         " + note)
             # The old token dies first: if the rebuild fails, the worst case is
             # no live token, never a live token for the wrong package.
             approval.supersede(cfg, r["token"])
@@ -9170,37 +9259,37 @@ def cmd_approvals_drain(apply: bool = False) -> int:
             rows = db_get(cfg, "hunter_seen_roles",
                           {"select": "*", "job_id": f"eq.{job_id}", "limit": "1"})
             if not rows:
-                print(f"         SUPERSEDED but cannot rebuild: no role row for {job_id}")
+                say(f"         SUPERSEDED but cannot rebuild: no role row for {job_id}")
                 continue
             if style_mod.builds_paused():
                 # Not built in the layout he rewrote, and not sent: his words
                 # stay on the token he answered (amend_feedback), and the
                 # rebuild in his house style carries them (package/style.py).
                 acted += 1
-                print(f"         SUPERSEDED; his words are kept and the package is "
+                say_open(f"         SUPERSEDED; his words are kept and the package is "
                       f"rebuilt from them once it can be ({style_mod.PAUSED})")
                 continue
             summary: Summary = Summary()
             ok = build_one(cfg, canon, sheet, rows[0], summary, feedback=detail)
             for line in summary:
-                print("         " + line)
+                say("         " + line)
             if not ok:
-                print("         SUPERSEDED and the rebuild failed. No live token; "
+                say_open("         SUPERSEDED and the rebuild failed. No live token; "
                       "fix the build and re-run approvals.")
                 continue
             rc = cmd_approvals(apply=True, job_id=job_id)
             acted += 1
             if rc:
-                print("         rebuilt, but the new approval email did not send")
+                say_open("         rebuilt, but the new approval email did not send")
         except Exception as e:
             errors += 1
-            print(f"         this reply stopped at an error ({e.__class__.__name__})")
+            say_open(f"         this reply stopped at an error ({e.__class__.__name__})")
             continue
 
     if apply:
-        print(f"\n{acted} reply(ies) acted on")
+        say(f"\n{acted} reply(ies) acted on")
     if errors:
-        print(f"{errors} reply(ies) stopped at an error")
+        say(f"{errors} reply(ies) stopped at an error")
     report_stalled_approvals(cfg, apply=apply)
     return 1 if errors else 0
 
@@ -9234,9 +9323,9 @@ def report_stalled_approvals(cfg: Config, *, apply: bool = False) -> list[str]:
                          f"{r.get('company')} {r.get('role')}")
     if not stuck:
         return stuck
-    print("\nSTALLED, the machine should have moved these on:")
+    say("\nSTALLED, the machine should have moved these on:")
     for line in stuck:
-        print(f"  {line}")
+        say(f"  {line}")
     if apply:
         try:
             from . import notify
@@ -9250,7 +9339,7 @@ def report_stalled_approvals(cfg: Config, *, apply: bool = False) -> list[str]:
                               text="\n".join(["[hunter-outbound]",
                                               "Stalled approvals"] + stuck))
         except Exception as e:
-            print(f"  stall notice email FAILED: {e}")
+            say(f"  stall notice email FAILED: {e}")
     return stuck
 
 
@@ -9421,7 +9510,7 @@ def record_applied(cfg: Config, canon, sheet: Sheet, job_id: str, *,
         except Exception as e:
             note.append(f"receipt email FAILED: {e}")
     for line in note:
-        print(f"  {line}")
+        say(f"  {line}")
     return wrote_sheet
 
 
@@ -9677,8 +9766,8 @@ def cap_by_leg_and_company(staged_rows: list, summary: list[str], *,
         summary.append(
             f"held {sum(held_company.values())} role(s) over the {per_company} "
             f"per company limit: "
-            + ", ".join(f"{c} ({n})" for c, n in
-                        sorted(held_company.items(), key=lambda kv: -kv[1])[:5]))
+            + private(", ".join(f"{c} ({n})" for c, n in
+                                sorted(held_company.items(), key=lambda kv: -kv[1])[:5])))
     if held_leg:
         summary.append(
             f"held {sum(held_leg.values())} role(s) over the "
@@ -9913,15 +10002,15 @@ def cmd_applied_list() -> int:
                    "state": f"in.({approval.AWAITING},{approval.APPROVED})",
                    "order": "sent_at.desc", "limit": "200"})
     if not rows:
-        print("nothing is waiting on a submission")
+        say("nothing is waiting on a submission")
         return 0
-    print(f"{len(rows)} application(s) waiting on a submission:\n")
+    say(f"{len(rows)} application(s) waiting on a submission:\n")
     for r in rows:
-        print(f"  {r['job_id']}")
-        print(f"    {r.get('company')} {(r.get('role') or '')[:60]}  "
+        say(f"  {r['job_id']}")
+        say(f"    {r.get('company')} {(r.get('role') or '')[:60]}  "
               f"[{r['state']}, sent {(r.get('sent_at') or '')[:10]}]")
-    print("\nto record the ones you sent yourself:")
-    print("  applied --job-id id1,id2,id3")
+    say("\nto record the ones you sent yourself:")
+    say("  applied --job-id id1,id2,id3")
     return 0
 
 
@@ -9949,7 +10038,7 @@ def cmd_applied(token: str = "", job_ids: str = "") -> int:
     if token:
         row = approval.get_row(cfg, token)
         if not row:
-            print("no approval row for that token")
+            say("no approval row for that token")
             return 1
         rows.append(row)
     for jid in wanted:
@@ -9967,19 +10056,19 @@ def cmd_applied(token: str = "", job_ids: str = "") -> int:
         if not found:
             # Never a silent skip: an id that names nothing is a typo, and a
             # typo that passes quietly leaves a role he sent reading Not applied.
-            print(f"no approval row awaiting submission for job id {jid!r}")
+            say(f"no approval row awaiting submission for job id {jid!r}")
             return 1
         rows.extend(found)
 
     if not rows:
-        print("usage: applied --list | applied --job-id id1,id2 | applied --token X")
+        say("usage: applied --list | applied --job-id id1,id2 | applied --token X")
         return 2
 
     recorded: list[tuple[str, str, str]] = []
     for row in rows:
         if row["state"] == approval.SUBMITTED:
-            print(f"already recorded as submitted: {row.get('company')} "
-                  f"{row.get('role')}")
+            say("already recorded as submitted: "
+                + private(f"{row.get('company')} {row.get('role')}"))
             continue
         approval.set_state(cfg, row["token"], approval.SUBMITTED,
                            submitted_at=NOW(), failure_reason=SAID_SO)
@@ -9991,7 +10080,7 @@ def cmd_applied(token: str = "", job_ids: str = "") -> int:
                                role=row.get("role") or "",
                                confirmation=SAID_SO,
                                archive=False, receipt=False)
-        print(f"recorded: {row.get('company')} {row.get('role')}")
+        say("recorded: " + private(f"{row.get('company')} {row.get('role')}"))
         if wrote:
             recorded.append((row.get("company") or "", row.get("role") or "",
                              SAID_SO))
@@ -10001,7 +10090,7 @@ def cmd_applied(token: str = "", job_ids: str = "") -> int:
             send_applied_digest(cfg, recorded,
                                 when=datetime.date.today().isoformat())
         except Exception as e:
-            print(f"digest email FAILED: {e}")
+            say(f"digest email FAILED: {e}")
     return 0
 
 
@@ -10031,10 +10120,10 @@ def cmd_clear_pipeline(apply: bool = False) -> int:
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     rows = sheet.read_pipeline(canon.sheet_headers)
     applied, cleared = clear_split(rows)
-    print(f"clear-pipeline: {len(rows)} rows; {len(applied)} applied (a package was "
+    say(f"clear-pipeline: {len(rows)} rows; {len(applied)} applied (a package was "
           f"built), {len(cleared)} cleared without a verdict")
     if not apply:
-        print("dry run. add --apply to clear")
+        say("dry run. add --apply to clear")
         return 0
     known = db_get(cfg, "hunter_seen_roles", {
         "select": "job_id,company,title,location,url,job_url,status,application_state",
@@ -10049,7 +10138,7 @@ def cmd_clear_pipeline(apply: bool = False) -> int:
             sheet.set_verdicts({r.row_number: verdicts.APPLIED})
         except Exception as e:
             bad += 1
-            print(f"  a row could not be marked applied ({e.__class__.__name__})")
+            say(f"  a row could not be marked applied ({e.__class__.__name__})")
             continue
         jid = d.get("job_id")
         if not jid:
@@ -10078,7 +10167,7 @@ def cmd_clear_pipeline(apply: bool = False) -> int:
                      {"status": "set_aside"})
             aside += 1
     left = sheet.read_pipeline(canon.sheet_headers)
-    print(f"clear-pipeline: {moved} moved to {config_mod.ARCHIVE_TAB}, {aside} role(s) set "
+    say(f"clear-pipeline: {moved} moved to {config_mod.ARCHIVE_TAB}, {aside} role(s) set "
           f"aside, {bad} not marked; Pipeline now holds {len(left)} rows")
     return 0 if not left and not bad else 1
 
@@ -10117,7 +10206,7 @@ def retire_dead_posting(cfg: Config, canon, sheet: Sheet, job_id: str, *,
         except Exception as e:
             note.append(f"sheet row {rn} not retired: {e.__class__.__name__}")
     for line in note:
-        print(f"    {line}")
+        say(f"    {line}")
 
 
 def cmd_retire(job_ids: str, apply: bool = False) -> int:
@@ -10139,7 +10228,7 @@ def cmd_retire(job_ids: str, apply: bool = False) -> int:
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     named = [j.strip() for j in (job_ids or "").split(",") if j.strip()]
     if not named:
-        print("nothing named; pass --job-id a,b")
+        say("nothing named; pass --job-id a,b")
         return 2
     rows = db_get(cfg, "hunter_seen_roles",
                   {"select": "job_id,company,title,url,job_url,status,"
@@ -10151,18 +10240,18 @@ def cmd_retire(job_ids: str, apply: bool = False) -> int:
         if row is None:
             # Never a silent skip: a typo leaves a role he asked to be rid of
             # sitting there while the run reports success.
-            print(f"no role matched job id {jid!r}")
+            say(f"no role matched job id {jid!r}")
             return 1
         key = board_key(row.get("url") or row.get("job_url") or "")
         if key:
             # One liveness rule, shared with the approvals refusal branch.
             gone = posting_is_gone(row)
             if gone is None:
-                print(f"REFUSING {jid}: could not reach the board to check "
+                say(f"REFUSING {jid}: could not reach the board to check "
                       f"whether the posting is live")
                 return 1
             if not gone:
-                print(f"REFUSING {jid}: the posting is still live on "
+                say(f"REFUSING {jid}: the posting is still live on "
                       f"{key[0]}/{key[1]}. Retiring it would be a lie on "
                       f"the sheet.")
                 return 1
@@ -10171,18 +10260,18 @@ def cmd_retire(job_ids: str, apply: bool = False) -> int:
             # No ATS link to re-check, but hunter already recorded it dead.
             why = "posting recorded dead and carries no ATS link to re-check"
         else:
-            print(f"REFUSING {jid}: no ATS link and hunter has not recorded it "
+            say(f"REFUSING {jid}: no ATS link and hunter has not recorded it "
                   f"dead, so there is no evidence the posting has gone")
             return 1
         plan.append((row, why))
-    print(f"{len(plan)} posting(s) to retire:")
+    say(f"{len(plan)} posting(s) to retire:")
     for row, why in plan:
-        print(f"  {row['company'][:24]:26} {row['title'][:40]:42} {why}")
+        say(f"  {row['company'][:24]:26} {row['title'][:40]:42} {why}")
     if not apply:
-        print("\ndry run. add --apply to retire these")
+        say("\ndry run. add --apply to retire these")
         return 0
     for row, why in plan:
-        print(f"  {row['job_id']}")
+        say(f"  {row['job_id']}")
         retire_dead_posting(cfg, canon, sheet, row["job_id"],
                             company=row.get("company") or "",
                             role=row.get("title") or "", why=why)
@@ -10219,7 +10308,7 @@ def cmd_unretire(job_ids: str, apply: bool = False) -> int:
     sheet = Sheet(GoogleServiceAccount(cfg).access_token)
     named = [j.strip() for j in (job_ids or "").split(",") if j.strip()]
     if not named:
-        print("nothing named; pass --job-id a,b")
+        say("nothing named; pass --job-id a,b")
         return 2
     rows = db_get(cfg, "hunter_seen_roles",
                   {"select": "job_id,company,title,url,job_url,status,"
@@ -10231,11 +10320,11 @@ def cmd_unretire(job_ids: str, apply: bool = False) -> int:
     for jid in named:
         row = by_id.get(jid)
         if row is None:
-            print(f"no role matched job id {jid!r}")
+            say(f"no role matched job id {jid!r}")
             return 1
         gone = posting_is_gone(row)
         if gone:
-            print(f"REFUSING {jid}: the board says this posting really has "
+            say(f"REFUSING {jid}: the board says this posting really has "
                   f"gone. Putting it back would hand him a row he cannot act on.")
             return 1
         want = ((row.get("company") or "").strip().lower(),
@@ -10244,18 +10333,18 @@ def cmd_unretire(job_ids: str, apply: bool = False) -> int:
                 if ((r.company or "").strip().lower(),
                     (r.role or "").strip().lower()) == want]
         if len(hits) != 1:
-            print(f"REFUSING {jid}: {len(hits)} Pipeline rows match; "
+            say(f"REFUSING {jid}: {len(hits)} Pipeline rows match; "
                   f"this needs a person")
             return 1
         verdict = (row.get("krish_verdict") or "").strip() or UNDECIDED
         built = bool(row.get("package_cv_url") and row.get("package_letter_url"))
         plan.append((row, hits[0].row_number, verdict, "built" if built else "none"))
-    print(f"{len(plan)} row(s) to put back:")
+    say(f"{len(plan)} row(s) to put back:")
     for row, rn, verdict, pkg in plan:
-        print(f"  row {rn:>3}  {row['company'][:22]:24} "
+        say(f"  row {rn:>3}  {row['company'][:22]:24} "
               f"{row['title'][:34]:36} -> {verdict} ({pkg})")
     if not apply:
-        print("\ndry run. add --apply to put these back")
+        say("\ndry run. add --apply to put these back")
         return 0
     for row, rn, verdict, pkg in plan:
         sheet.set_verdicts({rn: verdict})
@@ -10264,15 +10353,15 @@ def cmd_unretire(job_ids: str, apply: bool = False) -> int:
         db_patch(cfg, "hunter_seen_roles", {"job_id": row["job_id"]},
                  {"status": "staging", "package_status": pkg,
                   "rejection_reason": None, "rejection_code": None})
-        print(f"  row {rn} restored to {verdict}, package_status {pkg}")
+        say(f"  row {rn} restored to {verdict}, package_status {pkg}")
     # Read it back rather than trusting the writes above.
     fresh = {r.row_number: r for r in sheet.read_pipeline(canon.sheet_headers)}
     bad = [rn for _, rn, verdict, _ in plan
            if (fresh.get(rn).verdict if fresh.get(rn) else "") != verdict]
     if bad:
-        print(f"rows {bad} did not read back with the verdict written")
+        say(f"rows {bad} did not read back with the verdict written")
         return 1
-    print(f"put back {len(plan)} row(s), all read back correct")
+    say(f"put back {len(plan)} row(s), all read back correct")
     return 0
 
 
@@ -10297,7 +10386,7 @@ def cmd_close_submitted(apply: bool = False) -> int:
                    "state": f"eq.{approval.SUBMITTED}",
                    "order": "submitted_at.desc", "limit": "100"})
     if not rows:
-        print("nothing newly submitted")
+        say("nothing newly submitted")
         return 0
     ids = sorted({r["job_id"] for r in rows if r.get("job_id")})
     state = {r["job_id"]: r for r in db_get(
@@ -10342,14 +10431,14 @@ def cmd_close_submitted(apply: bool = False) -> int:
     dupes = sum(len(v) for v in siblings.values())
 
     written: list[tuple[str, str, str]] = []
-    print(f"{len(rows)} submitted, {len(open_ones)} not yet written to the sheet"
+    say(f"{len(rows)} submitted, {len(open_ones)} not yet written to the sheet"
           f"{f', {dupes} of them a second id for a posting already in the list' if dupes else ''}"
           f"{'' if apply else ' (dry run, pass --apply)'}")
     for r in todo:
-        print(f"\n  {r['company']} {r['role'][:50]}")
-        print(f"    {r.get('failure_reason') or 'no confirmation recorded'}")
+        say(f"\n  {r['company']} {r['role'][:50]}")
+        say(f"    {r.get('failure_reason') or 'no confirmation recorded'}")
         for s in siblings.get(posting_key(state.get(r["job_id"], {})), []):
-            print(f"    same posting as {s['job_id']}, which closes with it")
+            say(f"    same posting as {s['job_id']}, which closes with it")
         if not apply:
             continue
         # Passed through as it is, empty included. send_applied_receipt branches
@@ -10373,22 +10462,22 @@ def cmd_close_submitted(apply: bool = False) -> int:
             try:
                 db_patch(cfg, "hunter_seen_roles", {"job_id": s["job_id"]},
                          {"application_state": APPLIED_STATE, "applied_at": NOW()})
-                print(f"    closed {s['job_id']}: same posting, already written")
+                say(f"    closed {s['job_id']}: same posting, already written")
             except Exception as e:
-                print(f"    could not close {s['job_id']}: {e}")
+                say(f"    could not close {s['job_id']}: {e}")
     # Once, at the end. Archiving between roles took rows out from under the
     # roles still to be written.
     if apply and todo:
         try:
             cmd_archive(apply=True)
         except Exception as e:
-            print(f"archive to the {config_mod.ARCHIVE_TAB} tab FAILED: {e}")
+            say(f"archive to the {config_mod.ARCHIVE_TAB} tab FAILED: {e}")
     if written:
         try:
             send_applied_digest(cfg, written,
                                 when=datetime.date.today().isoformat())
         except Exception as e:
-            print(f"digest email FAILED: {e}")
+            say(f"digest email FAILED: {e}")
     return 0
 
 
@@ -10440,33 +10529,33 @@ def cmd_confirmations(apply: bool = False) -> int:
         except (TypeError, ValueError):
             return False
     if not open_rows:
-        print("no applications waiting on a receipt")
+        say("no applications waiting on a receipt")
         return 0
     who = confirmations.mailbox(cfg)
     if who.get("error"):
-        print(f"mailbox: {who['error']}")
+        say(f"mailbox: {who['error']}")
     else:
         # Not the address: this prints in a public Actions log.
-        print(f"reading {'his mailbox' if who['address'] else 'an unnamed mailbox'} "
+        say(f"reading {'his mailbox' if who['address'] else 'an unnamed mailbox'} "
               f"({who['total']} messages in it)")
     try:
         messages = confirmations.fetch(cfg)
     except confirmations.ConfirmError as e:
-        print(str(e))
+        say(str(e))
         return 1
     pairs = [(m, r) for m, r in confirmations.match(messages, open_rows)
              if awaiting_ok(m, r)]
-    print(f"{len(messages)} candidate message(s), {len(open_rows)} open "
+    say(f"{len(messages)} candidate message(s), {len(open_rows)} open "
           f"application(s), {len(pairs)} matched"
           f"{'' if apply else ' (dry run, pass --apply to record)'}")
     closed = 0
     for msg, row in pairs:
         already = row["state"] == approval.SUBMITTED and row.get("submitted_at")
-        print(f"\n  {row['company']} {row['role']}")
-        print(f"    receipt: {msg['subject'][:80]!r}")
-        print(f"    from:    {msg['sender'][:60]}")
+        say(f"\n  {row['company']} {row['role']}")
+        say(f"    receipt: {msg['subject'][:80]!r}")
+        say(f"    from:    {msg['sender'][:60]}")
         if already:
-            print("    already recorded as submitted; nothing to do")
+            say("    already recorded as submitted; nothing to do")
             continue
         if not apply:
             continue
@@ -10480,7 +10569,7 @@ def cmd_confirmations(apply: bool = False) -> int:
                        confirmation=f"{msg['sender']}: {msg['subject']}"[:200])
         closed += 1
     if apply:
-        print(f"\n{closed} application(s) closed from an employer receipt")
+        say(f"\n{closed} application(s) closed from an employer receipt")
     return 0
 
 
@@ -10521,11 +10610,15 @@ def cmd_ats_census(days: int = 90) -> int:
         "sweep_date": f"gte.{since}", "limit": ALL_ROWS})
     counts = census(rows or [])
     total = sum(c["all"] for c in counts.values()) or 1
-    print(f"application systems, roles swept in the last {days} days: {total}")
+    say(f"application systems, roles swept in the last {days} days: {total}")
     for name, c in sorted(counts.items(), key=lambda kv: -kv[1]["all"]):
         mark = "fillable" if name in FILLABLE_SYSTEMS else "no reader"
-        print(f"  {name}: {c['all']} ({100 * c['all'] // total}%), shown {c['shown']}, {mark}")
+        say_open(f"  {name}: {c['all']} ({100 * c['all'] // total}%), shown {c['shown']}, {mark}")
     return 0
+
+
+# Well past the 120 days the search covers; a run that reaches it says so.
+REPLY_LIMIT = 2000
 
 
 def cmd_outcomes(apply: bool = False) -> int:
@@ -10543,25 +10636,30 @@ def cmd_outcomes(apply: bool = False) -> int:
                   "application_state,warm_path_person,package_style",
         "applied_at": "not.is.null", "limit": "1000"})
     if not rows:
-        print("no applications on record")
+        say("no applications on record")
         return 0
     who = confirmations.mailbox(cfg)
     if who.get("error"):
-        print(f"mailbox: {who['error']}")
+        say(f"mailbox: {who['error']}")
         return 1
-    print(f"reading {'his mailbox' if who['address'] else 'an unnamed mailbox'} "
+    say(f"reading {'his mailbox' if who['address'] else 'an unnamed mailbox'} "
           f"({who['total']} messages in it)")
     try:
-        messages = confirmations.fetch(cfg, query=outcomes.QUERY, limit=200)
+        capped: list = []
+        messages = confirmations.fetch(cfg, query=outcomes.QUERY, limit=REPLY_LIMIT,
+                                       capped=capped)
     except confirmations.ConfirmError as e:
-        print(str(e))
+        say(str(e))
         return 1
     pairs = outcomes.match(messages, rows)
     found = outcomes.outcome_by_job(pairs)
     by_job = {r["job_id"]: r for r in rows}
     moves = [(j, k) for j, k in found.items()
              if k in outcomes.STATE and outcomes.may_move(by_job[j].get("application_state"), k)]
-    print(f"{len(messages)} reply-shaped message(s), {len(pairs)} matched to "
+    if capped:
+        say(f"WARNING: the search held more than {capped[0]} messages and only the "
+            f"newest {capped[0]} were read, so an older reply can be missed")
+    say(f"{len(messages)} reply-shaped message(s), {len(pairs)} matched to "
           f"{len(found)} application(s), {len(moves)} to record"
           f"{'' if apply else ' (dry run, pass --apply to record)'}")
     written = failed = 0
@@ -10576,10 +10674,10 @@ def cmd_outcomes(apply: bool = False) -> int:
                 by_job[jid]["application_state"] = want
             else:
                 failed += 1
-        print(f"{written} recorded and read back, {failed} written but not read back")
+        say(f"{written} recorded and read back, {failed} written but not read back")
     now = datetime.datetime.now(datetime.timezone.utc)
     for line in outcomes.report(rows, found, now):
-        print(line)
+        say_open(line)
     return 1 if failed else 0
 
 
@@ -10601,15 +10699,15 @@ def cmd_leaders(apply: bool = False) -> int:
         "limit": ALL_ROWS})
     by_row = router.pair_records(srows, known)
     roles = [by_row[id(r)] for r in srows if by_row.get(id(r))]
-    print(f"leaders: {len(srows)} row(s) scored {bridges.LEADERS_AT} or more, "
+    say(f"leaders: {len(srows)} row(s) scored {bridges.LEADERS_AT} or more, "
           f"{len(roles)} paired to a record")
     if not apply:
-        print("dry run, pass --apply to search")
+        say("dry run, pass --apply to search")
         return 0
     stats = bridges.leader_targets(cfg, roles)
     from . import spend
     spend.flush(cfg)
-    print(f"leaders: {stats['searched']} searched, {stats['found']} person(s) named, "
+    say(f"leaders: {stats['searched']} searched, {stats['found']} person(s) named, "
           f"{stats.get('searched_recently', 0)} searched within 30 days, "
           f"{len(stats['skipped'])} skipped")
     return 0
@@ -10630,23 +10728,23 @@ def cmd_gtm_seed(apply: bool = False) -> int:
     # The blocks come first. tailor.load_blocks raises when a key in BLOCK_KEYS has
     # no approved block, and ai_native_gtm is in BLOCK_KEYS, so until these two
     # rows exist every build fails.
-    print("approved blocks for the sixth family, ai_native_gtm:\n")
+    say("approved blocks for the sixth family, ai_native_gtm:\n")
     for cfg_key, block_key, text, present in gtmseed.block_plan(cfg):
         state = "already present, will be REPLACED" if present else "new"
-        print(f"  {cfg_key}[{block_key}] ({state}, {len(text)} chars)")
-        print(f"    {text}\n")
+        say(f"  {cfg_key}[{block_key}] ({state}, {len(text)} chars)")
+        say(f"    {text}\n")
 
     key, value, exists = gtmseed.plan(cfg)
-    print(f"system_config.{key}: {len(value)} chars, "
+    say(f"system_config.{key}: {len(value)} chars, "
           f"{'UPDATE existing key' if exists else 'INSERT new key'}"
           f"{'' if apply else ' (dry run, pass --apply to write)'}\n")
-    print(value)
+    say(value)
     if apply:
         n_blocks = gtmseed.write_blocks(cfg)
-        print(f"\nwrote and read back {n_blocks} block map(s)")
+        say(f"\nwrote and read back {n_blocks} block map(s)")
         n = gtmseed.write(cfg)
-        print(f"wrote and read back {n} chars of evidence")
-        print("re-run: python -m hunter.run build <job_id>")
+        say(f"wrote and read back {n} chars of evidence")
+        say("re-run: python -m hunter.run build <job_id>")
     return 0
 
 
@@ -10667,27 +10765,27 @@ def cmd_simulate(send: bool = False) -> int:
     result = simulate.run(bank, to=to,
                           contact=bases.get(contact_mod.base_for("New York, NY")[0]))
 
-    print(f"simulation against {len(bank.entries)} stored answers, "
+    say(f"simulation against {len(bank.entries)} stored answers, "
           f"recipient {to}\n")
     for name, ok, detail in result.checks:
         mark = "ok  " if ok else "FAIL"
-        print(f"  {mark} {name}" + (f"  [{detail}]" if detail else ""))
-    print(f"\n{sum(1 for _, ok, _ in result.checks if ok)} of "
+        say(f"  {mark} {name}" + (f"  [{detail}]" if detail else ""))
+    say(f"\n{sum(1 for _, ok, _ in result.checks if ok)} of "
           f"{len(result.checks)} checks passed")
     if result.failures:
-        print("\nfailures:")
+        say("\nfailures:")
         for name, _, detail in result.failures:
-            print(f"  {name}: {detail}")
+            say(f"  {name}: {detail}")
 
     if send:
         if not result.ok:
-            print("\nrefusing to send the simulated email while checks fail")
+            say("\nrefusing to send the simulated email while checks fail")
             return 1
         out = notify.send_email(cfg, result.email.subject, result.email.html,
                                 to=to, text=result.email.text)
-        print(f"\nsimulated approval email sent: {out}")
+        say(f"\nsimulated approval email sent: {out}")
     else:
-        print("\n(dry run. pass --send to mail the simulated approval email "
+        say("\n(dry run. pass --send to mail the simulated approval email "
               "to yourself)")
     return 0 if result.ok else 1
 
@@ -10707,9 +10805,9 @@ def cmd_letter_master(source: str, apply: bool = False, check: bool = False) -> 
     if check:
         # Read only: a master made before, read back again.
         problems = masters.template_problems(house.snapshot(db.get(source)))
-        print(f"letter-master: checked, {len(problems)} problem(s)")
+        say(f"letter-master: checked, {len(problems)} problem(s)")
         for line in problems:
-            print(f"letter-master: PROBLEM {line}")
+            say(f"letter-master: PROBLEM {line}")
         return 1 if problems else 0
     try:
         folder = ""
@@ -10721,19 +10819,19 @@ def cmd_letter_master(source: str, apply: bool = False, check: bool = False) -> 
         out = masters.build_v5(db, source, folder_id=folder,
                                page_count=page_count, apply=apply)
     except masters.MasterError as e:
-        print(f"letter-master: refused, {e}")
+        say(f"letter-master: refused, {e}")
         return 1
     except Exception as e:
-        print(f"letter-master: failed ({e.__class__.__name__})")
+        say(f"letter-master: failed ({e.__class__.__name__})")
         return 1
-    print(f"letter-master: {out['slots']} slots, {out['bullets']} bullets"
+    say(f"letter-master: {out['slots']} slots, {out['bullets']} bullets"
           + ("" if apply else " (dry run, pass --apply to make it)"))
     if out["made"]:
         step = out["margin_step"]
-        print(f"letter-master: made {out['made']}"
+        say(f"letter-master: made {out['made']}"
               + (f", margins in by {step:g}pt" if step is not None else ""))
     for line in out["problems"]:
-        print(f"letter-master: PROBLEM {line}")
+        say(f"letter-master: PROBLEM {line}")
     return 1 if out["problems"] else 0
 
 
@@ -10757,20 +10855,20 @@ def cmd_cv_master(letter: str, apply: bool = False) -> int:
                                       folder_id=folder,
                                       page_count=page_count, apply=apply)
     except masters.MasterError as e:
-        print(f"cv-master: refused, {e}")
+        say(f"cv-master: refused, {e}")
         return 1
     except Exception as e:
-        print(f"cv-master: failed ({e.__class__.__name__})")
+        say(f"cv-master: failed ({e.__class__.__name__})")
         return 1
-    print(f"cv-master: {out['runs']} runs to restyle, {out['headings']} headings"
+    say(f"cv-master: {out['runs']} runs to restyle, {out['headings']} headings"
           + ("" if apply else " (dry run, pass --apply to make it)"))
     if out["made"]:
         step = out["margin_step"]
-        print(f"cv-master: made {out['made']}"
+        say(f"cv-master: made {out['made']}"
               + (f", margins in by {step:g}pt" if step is not None else "")
               + ("" if out["banner_kept"] else ", banner left off to fit two pages"))
     for line in out["problems"]:
-        print(f"cv-master: PROBLEM {line}")
+        say(f"cv-master: PROBLEM {line}")
     return 1 if out["problems"] else 0
 
 
@@ -10784,8 +10882,9 @@ def cmd_drive(cmd: str, argv: list[str]) -> int:
       made before the registry into one folder per application, each move
       read back. Run from a session; the folder ids never enter the repo.
     drive-sweep [--apply]: file anything new at the top of his Drive into
-      Inbox from My AI and tell him in one line. Hourly. Counts only here:
-      the names go to him, never to this public log."""
+      Inbox from My AI, read back. Hourly, and said in this log alone, as
+      counts: he agreed on 2026-11-24 (issue 70) that the email about it asked
+      nothing of him."""
     from . import drivemap
     cfg = load()
     db = DocBuild(GoogleOAuth(cfg).access_token)
@@ -10799,7 +10898,7 @@ def cmd_drive(cmd: str, argv: list[str]) -> int:
             m = drivemap.build_map(db, apply=apply, previous=previous)
             if apply:
                 m = drivemap.write_map(cfg, m)
-            print(f"drive-map: {len(m.top_level)} top-level items, {len(m.roots)} roots, "
+            say(f"drive-map: {len(m.top_level)} top-level items, {len(m.roots)} roots, "
                   f"{len(m.protected)} protected, destinations "
                   + ", ".join(f"{k}={'set' if v else 'missing'}"
                               for k, v in sorted(m.destinations.items()))
@@ -10808,14 +10907,13 @@ def cmd_drive(cmd: str, argv: list[str]) -> int:
         m = drivemap.load(cfg)
         if cmd == "drive-sweep":
             out = drivemap.sweep(db, m, apply=apply)
-            told = drivemap.tell(cfg, out["moved"]) if apply else False
-            print(f"drive-sweep: {out['top']} at the top, {out['strays']} stray, "
+            say(f"drive-sweep: {out['top']} at the top, {out['strays']} stray, "
                   f"{len(out['moved'])} filed into the inbox"
-                  + (", told him" if told else "") + ("" if apply else " (dry run)"))
+                  + ("" if apply else " (dry run)"))
             return 0
         sources = [argv[i + 1] for i, a in enumerate(argv) if a == "--from" and i + 1 < len(argv)]
         if not sources:
-            print("drive-file needs --from <folder id> (one or more)")
+            say("drive-file needs --from <folder id> (one or more)")
             return 2
         files = [f for src in sources for f in db.children(src)
                  if f.get("mimeType") != drivemap.FOLDER_MIME]
@@ -10834,26 +10932,26 @@ def cmd_drive(cmd: str, argv: list[str]) -> int:
         plan = drivemap.plan_moves(files, roles, masters)
         by = {k: sum(1 for p in plan if p["to"] == k)
               for k in ("application", "masters", "unmatched", "leave")}
-        print(f"drive-file: {len(files)} file(s) in {len(sources)} folder(s): "
+        say(f"drive-file: {len(files)} file(s) in {len(sources)} folder(s): "
               f"{by['application']} to their application folder, {by['masters']} to Masters, "
               f"{by['unmatched']} to Applications/_unmatched, {by['leave']} of his own left "
               f"where they are")
         if "--out" in argv:
             pathlib.Path(argv[argv.index("--out") + 1]).write_text(json.dumps(plan, indent=1))
         if not apply:
-            print("drive-file: dry run, pass --apply to move them")
+            say("drive-file: dry run, pass --apply to move them")
             return 0
         done = drivemap.apply_moves(db, m, plan)
         moving = {p["id"] for p in plan if p["to"] != "leave"}
         left = [f for src in sources for f in db.children(src) if f["id"] in moving]
-        print(f"drive-file: moved and read back {sum(done.values())}; "
+        say(f"drive-file: moved and read back {sum(done.values())}; "
               f"{len(left)} of hunter's file(s) still in the old folders")
         return 0 if not left else 1
     except drivemap.DriveMapError as e:
-        print(f"{cmd}: refused, {e}")
+        say(f"{cmd}: refused, {e}")
         return 1
     except Exception as e:
-        print(f"{cmd}: failed ({e.__class__.__name__})")
+        say(f"{cmd}: failed ({e.__class__.__name__})")
         return 1
 
 
@@ -10863,7 +10961,7 @@ def main(argv: list[str]) -> int:
         i = argv.index("--letter") if "--letter" in argv else -1
         src = argv[i + 1] if 0 <= i < len(argv) - 1 else ""
         if not src:
-            print("usage: python -m hunter.run cv-master --letter <doc_id> [--apply]")
+            say("usage: python -m hunter.run cv-master --letter <doc_id> [--apply]")
             return 2
         return cmd_cv_master(src, apply="--apply" in argv)
     if cmd == "letter-master":
@@ -10875,7 +10973,7 @@ def main(argv: list[str]) -> int:
             if src:
                 return cmd_letter_master(src, check=True)
         if not src:
-            print("usage: python -m hunter.run letter-master --from <doc_id> [--apply] "
+            say("usage: python -m hunter.run letter-master --from <doc_id> [--apply] "
                   "| --check <doc_id>")
             return 2
         return cmd_letter_master(src, apply="--apply" in argv)
@@ -10888,7 +10986,7 @@ def main(argv: list[str]) -> int:
         return cmd_reconcile()
     if cmd == "build":
         if len(argv) < 3 or argv[1] != "--job-id":
-            print("usage: python -m hunter.run build --job-id <job_id>")
+            say("usage: python -m hunter.run build --job-id <job_id>")
             return 2
         return cmd_build(argv[2])
     if cmd == "recon":
@@ -10904,7 +11002,7 @@ def main(argv: list[str]) -> int:
     # Center presses; this routes the menu to the same work.
     if cmd in ("source", "packages"):
         cfg = load()
-        print(run_command(cfg, cmd))
+        say(run_command(cfg, cmd))
         return 0
     if cmd == "drain":
         cid = argv[argv.index("--id") + 1] if "--id" in argv else None
@@ -10920,7 +11018,7 @@ def main(argv: list[str]) -> int:
     if cmd == "restore":
         ids = [a for a in argv[1:] if not a.startswith("--")]
         if not ids:
-            print("usage: python -m hunter.run restore <job_id> [...] [--apply]")
+            say("usage: python -m hunter.run restore <job_id> [...] [--apply]")
             return 2
         return cmd_restore(ids, apply="--apply" in argv)
     if cmd == "decline":
@@ -10929,12 +11027,12 @@ def main(argv: list[str]) -> int:
             if a.startswith("--"):
                 continue
             if "=" not in a:
-                print(f"bad argument {a!r}; use <row>=<reason label>")
+                say(f"bad argument {a!r}; use <row>=<reason label>")
                 return 2
             rn, label = a.split("=", 1)
             pairs_in.append((int(rn), label.strip()))
         if not pairs_in:
-            print("usage: python -m hunter.run decline <row>=<reason> ... [--apply]")
+            say("usage: python -m hunter.run decline <row>=<reason> ... [--apply]")
             return 2
         return cmd_decline(pairs_in, apply="--apply" in argv)
     if cmd == "retire":
@@ -10944,7 +11042,7 @@ def main(argv: list[str]) -> int:
             if i + 1 < len(argv):
                 jids = argv[i + 1]
         if not jids:
-            print("usage: python -m hunter.run retire --job-id a,b [--apply]")
+            say("usage: python -m hunter.run retire --job-id a,b [--apply]")
             return 2
         return cmd_retire(jids, apply="--apply" in argv)
     if cmd == "unretire":
@@ -10954,7 +11052,7 @@ def main(argv: list[str]) -> int:
             if i + 1 < len(argv):
                 jids = argv[i + 1]
         if not jids:
-            print("usage: python -m hunter.run unretire --job-id a,b [--apply]")
+            say("usage: python -m hunter.run unretire --job-id a,b [--apply]")
             return 2
         return cmd_unretire(jids, apply="--apply" in argv)
     if cmd == "bank-seed":
@@ -11005,9 +11103,9 @@ def main(argv: list[str]) -> int:
             return cmd_applied_list()
         tok, jids = _flag("--token"), _flag("--job-id")
         if not tok and not jids:
-            print("usage: python -m hunter.run applied --list")
-            print("       python -m hunter.run applied --job-id id1,id2")
-            print("       python -m hunter.run applied --token X")
+            say("usage: python -m hunter.run applied --list")
+            say("       python -m hunter.run applied --job-id id1,id2")
+            say("       python -m hunter.run applied --token X")
             return 2
         return cmd_applied(token=tok, job_ids=jids)
     if cmd == "approvals-drain":
@@ -11045,9 +11143,9 @@ def main(argv: list[str]) -> int:
         cfg = load()
         sheet = Sheet(GoogleServiceAccount(cfg).access_token)
         out = layout.apply_layout(sheet, sheet_id=config_mod.PIPELINE_SHEET_ID)
-        print(out)
+        say(out)
         for line in layout.describe():
-            print(f"  {line}")
+            say(f"  {line}")
         return 0
     if cmd == "portfolios":
         # Refresh the VC portfolio boards. Read only against the boards; the
@@ -11056,8 +11154,8 @@ def main(argv: list[str]) -> int:
         cfg = load()
         n, notes = portfolio.refresh(cfg)
         for line in notes:
-            print(line)
-        print(f"stored {n} portfolio companies with their facts")
+            say(line)
+        say(f"stored {n} portfolio companies with their facts")
         return 0
     if cmd == "discover":
         # Companies he has never named, scored and proposed. Read only
@@ -11067,14 +11165,14 @@ def main(argv: list[str]) -> int:
         summary: list[str] = []
         found = discover_companies(cfg, sheet, summary, apply="--apply" in argv)
         for line in summary:
-            print(line)
+            say(line)
         if found:
-            print(f"\n{len(found)} company(ies) cleared the sweep floor and "
+            say(f"\n{len(found)} company(ies) cleared the sweep floor and "
                   f"would be swept this run:")
             for name in sorted(found):
-                print(f"  {name}")
+                say(f"  {name}")
         if "--apply" not in argv:
-            print("\ndry run. add --apply to write the proposals onto the tab.")
+            say("\ndry run. add --apply to write the proposals onto the tab.")
         return 0
     if cmd == "stats":
         # The funnel's own report card, on demand. Nothing here writes to the
@@ -11083,46 +11181,49 @@ def main(argv: list[str]) -> int:
         cfg = load()
         sheet = Sheet(GoogleServiceAccount(cfg).access_token)
         batches = funnel_batches_measure(cfg, sheet)
-        print(f"{'batch':12} {'staged':>7} {'ruled':>6} {'yes':>4} {'rate':>6} "
+        say(f"{'batch':12} {'staged':>7} {'ruled':>6} {'yes':>4} {'rate':>6} "
               f"{'scored':>7} {'7+':>5} {'AI rho':>7}")
         for b in batches:
             rate = f"{round(100 * b.rate)}%" if b.rate is not None else "-"
             share = (f"{round(100 * b.share_7_plus)}%" if b.share_7_plus is not None
                      else "-")
             rho = f"{b.spearman_ai:+.2f}" if b.spearman_ai is not None else "-"
-            print(f"{b.key:12} {b.staged:7} {b.verdicted:6} {b.accepted:4} {rate:>6} "
+            say(f"{b.key:12} {b.staged:7} {b.verdicted:6} {b.accepted:4} {rate:>6} "
                   f"{b.scored:7} {share:>5} {rho:>7}")
-        print()
+        say()
         for line in batchstats.lines(batches):
-            print(line)
-        print()
+            say(line)
+        say()
         for line in batchstats.leg_lines(batches, source_leg):
-            print(line)
-        print()
+            say(line)
+        say()
         for line in batchstats.source_lines(batches):
-            print(line)
-        print()
+            say(line)
+        say()
         for line in score_coverage_lines(cfg):
-            print(line)
-        print()
+            say(line)
+        say()
         for line in unreadable_lines(cfg):
-            print(line)
-        print()
+            say(line)
+        say()
         for line in staged_company_lines(cfg, limit=25):
-            print(line)
+            say(line)
+        say()
+        for line in northstar.lines(cfg, datetime.datetime.now(datetime.timezone.utc).date()):
+            say_open(line)
         # Where the sourcing is pointed, and what that costs. G6 deleted 42
         # percent of the LinkedIn leg and 52 percent of the boards in run
         # 126, and nothing anywhere showed which search was asking for it.
-        print()
+        say()
         for line in geoscope.search_lines(linkedin_search_urls(cfg, sheet)):
-            print(line)
-        print()
+            say(line)
+        say()
         for line in geoscope.deleted_lines(recent_sourced_rows(cfg),
                                            leg_of=source_leg):
-            print(line)
+            say(line)
         if "--apply" in argv:
             note = batchstats.save(cfg, batches)
-            print(f"\nwrote {len(batches)} batch(es) to {batchstats.TABLE}"
+            say(f"\nwrote {len(batches)} batch(es) to {batchstats.TABLE}"
                   + (f"; {note}" if note else ""))
         return 0
     if cmd == "companies":
@@ -11136,11 +11237,11 @@ def main(argv: list[str]) -> int:
         summary: list[str] = []
         scores = company_scores(cfg, [t.name for t in named], sheet, summary)
         for line in summary:
-            print(line)
+            say(line)
         from .ats import discover as disc
         outcomes = company_outcomes(cfg)
         boards = disc.load_cache(cfg)
-        print(f"\n{'score':>5} {'tier':>4} {'his':>3}  company")
+        say(f"\n{'score':>5} {'tier':>4} {'his':>3}  company")
         rows = {}
         for t_ in named:
             key = company_key(t_.name) or slugify(t_.name)
@@ -11148,8 +11249,8 @@ def main(argv: list[str]) -> int:
             if not s:
                 continue
             tier = s.tier if s.tier else "-"
-            print(f"{s.total:5.1f} {str(tier):>4} {str(t_.tier_number or '-'):>3}  "
-                  f"{t_.name[:24]:25} {(s.status or s.why(2))[:80]}")
+            say(f"{s.total:5.1f} {str(tier):>4} {str(t_.tier_number or '-'):>3}  "
+                  + private(f"{t_.name[:24]:25} {(s.status or s.why(2))[:80]}"))
             hit = boards.get(slugify(t_.name)) or {}
             board = f"{hit['ats']}:{hit['slug']}" if hit else ""
             if not board:
@@ -11166,9 +11267,9 @@ def main(argv: list[str]) -> int:
                             o.get("no") or "", (s.status or s.why(2))[:400]]
         if "--apply" in argv and rows:
             for line in targets.write_hunter_columns(sheet, rows):
-                print(line)
+                say(line)
         elif rows:
-            print(f"\ndry run. add --apply to write {len(rows)} score(s) onto "
+            say(f"\ndry run. add --apply to write {len(rows)} score(s) onto "
                   f"the {targets.TAB} tab.")
         return 0
     if cmd == "invariants":
@@ -11180,25 +11281,25 @@ def main(argv: list[str]) -> int:
             batches = batchstats.measure(cfg)
         out = invariants.enforce(sheet, canon.sheet_headers,
                                  apply="--apply" in argv, batches=batches)
-        print("\n".join(out["lines"]))
+        say("\n".join(out["lines"]))
         if out["repaired"]:
-            print("\nrepaired:")
+            say("\nrepaired:")
             for note in out["repaired"]:
-                print(f"  {note}")
+                say(f"  {note}")
         if not out["ok"]:
-            print(f"\nstill broken: {', '.join(out['still_broken'])}")
+            say(f"\nstill broken: {', '.join(out['still_broken'])}")
         if "--apply" not in argv:
-            print("\ndry run. add --apply to repair what has a safe repair.")
+            say("\ndry run. add --apply to repair what has a safe repair.")
         return 0 if out["ok"] else 1
     if cmd == "amendments":
         cfg = load()
         for line in amend.report_lines(cfg, limit=25):
-            print(line)
+            say(line)
         return 0
     if cmd == "preflight":
         cfg = load()
         ok, lines = preflight.gate(preflight.run(cfg, for_sourcing=True))
-        print("\n".join(lines))
+        say("\n".join(lines))
         return 0 if ok else 1
     if cmd == "watchdog":
         cfg = load()
@@ -11216,21 +11317,24 @@ def main(argv: list[str]) -> int:
         problems = alerts.trouble_checks(cfg, sheet=sheet, observed=observed,
                                          sheet_error=opened, check_canon=True)
         for p in problems:
-            print(f"  {p['kind']}: {p['detail']}")
+            # The names go in the email. Here, on a public log, the kind of
+            # problem and how many.
+            say_open(f"  {p['kind']}: "
+                     + (p.get("public") or p["detail"] if publiclog.on() else p["detail"]))
         if not problems:
             if "--send" in argv:
                 alerts.forget_cleared(cfg, observed)
             if observed["unread"]:
-                print(f"  nothing wrong in what was read, but NOT read: "
+                say_open(f"  nothing wrong in what was read, but NOT read: "
                       f"{', '.join(observed['unread'])}")
             else:
-                print("  nothing wrong; the loop is turning")
+                say_open("  nothing wrong; the loop is turning")
             return 0
         if "--send" in argv:
-            print(alerts.send_trouble(cfg, force="--force" in argv, sheet=sheet,
+            say(alerts.send_trouble(cfg, force="--force" in argv, sheet=sheet,
                                       sheet_error=opened, check_canon=True))
         else:
-            print("\ndry run. add --send to mail these.")
+            say("\ndry run. add --send to mail these.")
         return 0
     if cmd == "review-email":
         cfg, canon = build_context()
@@ -11240,12 +11344,13 @@ def main(argv: list[str]) -> int:
         state = alerts.batch_state(rows, skipped)
         subject, _html, text = alerts.review_email(rows, state["to_review"],
                                                    state=dict(state, skipped=skipped))
-        print(f"subject: {subject}\n\n{text}")
+        say(f"subject: {subject}")
+        say("\n".join("  " + x for x in text.split("\n")))
         if "--send" in argv:
-            print("\n" + str(alerts.send_review_ready(
+            say("\n" + str(alerts.send_review_ready(
                 cfg, rows, state["to_review"], force=True)))
         else:
-            print("\ndry run. add --send to mail it.")
+            say("\ndry run. add --send to mail it.")
         return 0
     if cmd == "doctor":
         # Does what is DEPLOYED agree with what is built. pytest cannot ask that:
@@ -11270,7 +11375,7 @@ def main(argv: list[str]) -> int:
         sheet = Sheet(GoogleServiceAccount(cfg).access_token)
         for line in actions.apply_queued(cfg, sheet, canon.sheet_headers,
                                          apply="--apply" in argv):
-            print(line)
+            say(line)
         return 0
     if cmd == "doc-edits":
         # Every edit he makes to a letter or CV hunter built, words and
@@ -11281,7 +11386,7 @@ def main(argv: list[str]) -> int:
         db = DocBuild(GoogleOAuth(cfg).access_token)
         for line in docedits.lines(docedits.run_pass(cfg, db=db, apply="--apply" in argv),
                                    apply="--apply" in argv):
-            print(line)
+            say(line)
         return 0
     if cmd in ("drive-map", "drive-file", "drive-sweep"):
         return cmd_drive(cmd, argv)
@@ -11306,7 +11411,7 @@ def main(argv: list[str]) -> int:
         jobs = [argv[i + 1] for i, a in enumerate(argv) if a == "--job-id" and i + 1 < len(argv)]
         folder = argv[argv.index("--folder") + 1] if "--folder" in argv else ""
         if "--apply" in argv and not folder and "--preview-folder" not in argv:
-            print("build-preview --apply needs --folder <drive folder id> or --preview-folder")
+            say("build-preview --apply needs --folder <drive folder id> or --preview-folder")
             return 2
         return cmd_build_preview(jobs, queue="--queue" in argv, folder=folder,
                                  apply="--apply" in argv,
@@ -11325,7 +11430,7 @@ def main(argv: list[str]) -> int:
             by: dict[str, int] = {}
             for r in open_rows:
                 by[r["status"]] = by.get(r["status"], 0) + 1
-            print(f"facts (dry run): {dict(sorted(by.items()))}; 9.14 in canon: "
+            say(f"facts (dry run): {dict(sorted(by.items()))}; 9.14 in canon: "
                   f"{bool(canonwrite.section_body(cfg))}")
             return 0
         # His ruling 2026-10-20: "stop asking me those by email". An ask
@@ -11334,16 +11439,16 @@ def main(argv: list[str]) -> int:
         sent = {"asked": 0, "not_sent": 0}
         try:
             wrote = facts.write_recorded(cfg)
-            print(f"facts: answers recorded in chat, written to canon {wrote['written']}, "
+            say(f"facts: answers recorded in chat, written to canon {wrote['written']}, "
                   f"refused {wrote['refused']}")
         except Exception as exc:
-            print(f"facts: recorded answers not written ({type(exc).__name__})")
+            say(f"facts: recorded answers not written ({type(exc).__name__})")
         try:
             got = facts.read(cfg, fetch=facts.fetch_replies, send=notify.send_email).counts
         except inbox.InboxError as exc:
-            print(f"facts: replies not read ({type(exc).__name__})")
+            say(f"facts: replies not read ({type(exc).__name__})")
             got = {}
-        print(f"facts: asked {sent['asked']}, not sent {sent['not_sent']}; "
+        say(f"facts: asked {sent['asked']}, not sent {sent['not_sent']}; "
               f"replies {dict((k, v) for k, v in got.items() if v)}")
         return 0
     if cmd == "questions":
@@ -11355,12 +11460,12 @@ def main(argv: list[str]) -> int:
         cfg, _canon = build_context()
         for r in facts.open_asks(cfg):
             role = r.get("role") or {}
-            print(f"fact {r['id']}: one line of yours for "
+            say(f"fact {r['id']}: one line of yours for "
                   f"{personal_label(r['category'])} businesses "
-                  f"({role.get('company', '')}, {role.get('title', '')})")
+                  + private(f"({role.get('company', '')}, {role.get('title', '')})"))
         for q in open_questions(cfg):
             where = f' (Info Bank row "{q["row"]}")' if q.get("row") else ""
-            print(f"form: {q['question']}{where}: {q['role']} at {q['company']}")
+            say(f"form: {q['question']}{where}: " + private(f"{q['role']} at {q['company']}"))
         return 0
     if cmd == "drafts":
         # Use the subscription routine's checked answers; fall back to the API
@@ -11373,11 +11478,11 @@ def main(argv: list[str]) -> int:
             # every role presented in the last N days.
             days = int(argv[argv.index("--requeue") + 1])
             for line in drafts.requeue_presented(cfg, sheet, canon, days=days):
-                print(line)
+                say(line)
             return 0
         for line in drafts.settle(cfg, apply="--apply" in argv, sheet=sheet,
                                   canon_headers=canon.sheet_headers):
-            print(line)
+            say(line)
         return 0
     if cmd == "door-coverage":
         # docs/DOOR_IN.md phase 1: of his top companies, how many have a named
@@ -11388,7 +11493,7 @@ def main(argv: list[str]) -> int:
         data = (doorin.load_dump(argv[argv.index("--from-dump") + 1])
                 if "--from-dump" in argv else doorin.load(load()))
         rep = doorin.report(data)
-        print(_json.dumps({"summary": rep["summary"], "wedge": rep["wedge"]}, indent=2))
+        say(_json.dumps({"summary": rep["summary"], "wedge": rep["wedge"]}, indent=2))
         if "--json" in argv:
             with open(argv[argv.index("--json") + 1], "w", encoding="utf-8") as f:
                 _json.dump(rep, f, indent=1)
@@ -11404,7 +11509,7 @@ def main(argv: list[str]) -> int:
             skip = {s.strip().lower() for s in argv[argv.index("--skip") + 1].split(",") if s.strip()}
         if "--from-dump" in argv:
             if "--apply" in argv or "--observe" in argv:
-                print("--from-dump is a dry run: it has no database to write to or model to ask")
+                say("--from-dump is a dry run: it has no database to write to or model to ask")
                 return 2
             cfg, data = None, doorin.load_dump(argv[argv.index("--from-dump") + 1])
         else:
@@ -11422,29 +11527,30 @@ def main(argv: list[str]) -> int:
                                refresh_only="--refresh-only" in argv)
         for c in res["cards"]:
             seat = f" | now: {c.trigger.what}" if c.trigger else ""
-            print(f"{c.company}: {c.leader.title} [{c.ask_kind}, {c.door}] via {c.route.kind}{seat}")
+            say(f"{private(f'{c.company}: {c.leader.title}')} [{c.ask_kind}, {c.door}] via {c.route.kind}{seat}")
             if c.observation:
-                print(f"    opener: {c.observation}")
+                say(f"    opener: {c.observation}")
             elif c.observation_note:
-                print(f"    no opener: {c.observation_note}")
+                say(f"    no opener: {c.observation_note}")
         for h in res["held"]:
-            print(f"held: {h['company']}: {h['reason']}")
+            say(f"held: {private(h['company'])}: {h['reason']}")
         landed = res["landed"]
         if landed is not None:
-            print(f"pilot_deals: {len(landed['write'])} new, {len(landed['update'])} refreshed, "
+            say(f"pilot_deals: {len(landed['write'])} new, {len(landed['update'])} refreshed, "
                   f"{len(landed['theirs'])} left alone (his), "
                   f"{len(landed['not_in_control_center'])} not in Control Center, "
                   f"{len(landed['blocked_words'])} blocked for a banned word"
                   + ("" if "--apply" in argv else " (dry run, nothing written)"))
             if landed.get("new_not_written"):
-                print("new doors not written (--refresh-only): " + ", ".join(landed["new_not_written"]))
+                say("new doors not written (--refresh-only): "
+                    + private(", ".join(landed["new_not_written"])))
             if landed["read_back"] is not None:
                 rb = landed["read_back"]
-                print(f"read back: {rb['found']} of {rb['expected']} rows are listed and tagged")
+                say(f"read back: {rb['found']} of {rb['expected']} rows are listed and tagged")
                 if rb["found"] != rb["expected"]:
                     return 1
         return 0
-    print(f"unknown command {cmd!r}; commands: process [--max N] [--retry-dead], "
+    say(f"unknown command {cmd!r}; commands: process [--max N] [--retry-dead], "
           f"run, reconcile, "
           f"build --job-id X, recon, learn [--apply], drain [--id X], verify, "
           f"bank-check, audit-forms [--apply] [--limit N], simulate [--send], bank-seed [--apply], "

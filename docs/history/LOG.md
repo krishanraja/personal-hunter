@@ -3,6 +3,10 @@
 Newest first. Nothing in this file describes current behaviour; `NOW.md`,
 `README.md` and `CLAUDE.md` do.
 
+## 2026-12-22
+
+- closed: "the number's definition" hold. The 21 December ruling in docs/NORTH_STAR.md defines it, and `stats` counts it.
+
 ## 2026-12-21
 
 - archived `now-notes/` (four closeout notes, 5 to 20 November) to `docs/history/notes/`. What they left open is in NOW.md.

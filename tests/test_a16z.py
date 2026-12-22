@@ -178,3 +178,24 @@ def test_the_plan_is_capped_and_works_the_busiest_first():
     plan = board_probe_plan(companies, {}, cap=5)
     assert len(plan) == 5
     assert [c["job_count"] for c in plan] == [29, 28, 27, 26, 25]
+
+
+def test_the_board_reads_on_the_system_it_moved_to():
+    """The page as served on 2026-12-21. From 26 November the ids began
+    "ats:" where they had begun "consider:", and every query read nothing."""
+    jobs = parse_jobs((FX / "a16z_board_query_ats.html").read_text())
+    assert len(jobs) == 25
+    assert all(j["title"] and j["apply_url"].startswith("https://") and j["company"]
+               for j in jobs)
+
+
+def test_a_board_that_answers_with_no_job_anywhere_is_a_failure(monkeypatch):
+    from hunter.sources import a16z
+    monkeypatch.setattr(a16z, "fetch_family", lambda q: [])
+    posts, failed = a16z.family_sweep(["one", "two"])
+    assert posts == [] and len(failed) == 2 and "loaded, no job read" in failed[0]
+    assert a16z.unreadable(posts, failed, 2)
+    job = parse_jobs((FX / "a16z_board_query_ats.html").read_text())[0]
+    monkeypatch.setattr(a16z, "fetch_family", lambda q: [job] if q == "one" else [])
+    posts, failed = a16z.family_sweep(["one", "two"])
+    assert len(posts) == 1 and not a16z.unreadable(posts, failed, 2)

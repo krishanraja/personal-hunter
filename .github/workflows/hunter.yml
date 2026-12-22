@@ -49,6 +49,9 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      # This repository is public, so this log is. Company names, roles and his
+      # reasons are counted here instead of printed (src/hunter/publiclog.py).
+      HUNTER_PUBLIC_LOG: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -94,7 +97,18 @@ jobs:
           fi
       - name: Run hunter
         if: steps.cmd.outputs.skip == ''
-        run: python -u -m hunter.run ${{ steps.cmd.outputs.args }}
+        # Through the environment and split as a shell would split words, never
+        # pasted into the script: a job link with an & in it cut the command in
+        # two, and anything after the & ran as a command of its own.
+        env:
+          ARGS: ${{ steps.cmd.outputs.args }}
+        run: |
+          python - > "$RUNNER_TEMP/argv" <<'PY'
+          import os, shlex, sys
+          sys.stdout.write("".join(a + "\0" for a in shlex.split(os.environ["ARGS"])))
+          PY
+          mapfile -d '' -t argv < "$RUNNER_TEMP/argv"
+          python -u -m hunter.run "${argv[@]}"
 
       # Every edit he makes to a letter or CV hunter built, words and
       # formatting (src/hunter/docedits.py, his ruling 2026-10-15). Before the

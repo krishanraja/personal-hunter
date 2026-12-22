@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 from . import config as config_mod
 from .config import Config, GoogleOAuth, GoogleServiceAccount, db_get
+from .publiclog import open_line
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 MARK = {OK: "ok  ", WARN: "WARN", FAIL: "FAIL"}
@@ -135,15 +136,39 @@ def check_canon(cfg: Config) -> Check:
                  f"bar {canon.bar}")
 
 
+APIFY_ME = "https://api.apify.com/v2/users/me"
+
+
+def paid_source_refused(token: str) -> int | None:
+    """The status Apify refuses this token with, or None when it answers. A
+    free read of the account: it starts nothing and costs nothing."""
+    import requests
+    r = requests.get(APIFY_ME, headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    return r.status_code if r.status_code in (401, 403) else None
+
+
 def check_sourcing_budget(cfg: Config) -> Check:
     """Sourcing without a token finds nothing and reports success, which is
-    the exact shape of the bug that cost a week."""
+    the exact shape of the bug that cost a week. So does one with a token
+    Apify refuses: from 12 November to 20 December 2026 this said "Apify token
+    present" above a sweep that failed to start in every batch."""
     token = cfg.optional("hunter_apify_token")
     if not token:
         return Check("sourcing credential", WARN,
                      "no Apify token, so the LinkedIn sweep will find nothing",
                      "set hunter_apify_token in system_config")
-    return Check("sourcing credential", OK, "Apify token present")
+    try:
+        refused = paid_source_refused(token)
+    except Exception as e:
+        return Check("sourcing credential", WARN,
+                     f"Apify did not answer ({e.__class__.__name__}), so the token "
+                     f"is not checked")
+    if refused:
+        return Check("sourcing credential", WARN,
+                     f"Apify refuses the token ({refused}), so the LinkedIn sweep "
+                     f"will find nothing",
+                     "put a new token in system_config hunter_apify_token")
+    return Check("sourcing credential", OK, "Apify answers to the token")
 
 
 def check_no_keys_on_the_sheet(cfg: Config, read=None) -> Check:
@@ -181,9 +206,9 @@ def run(cfg: Config, *, for_sourcing: bool = False) -> list[Check]:
 
 def gate(checks: list[Check]) -> tuple[bool, list[str]]:
     """(may the run proceed, lines for the summary)."""
-    lines = ["preflight:"] + [f"  {c.line()}" for c in checks]
+    lines = ["preflight:"] + [open_line(f"  {c.line()}") for c in checks]
     broken = [c for c in checks if c.state == FAIL]
     if broken:
-        lines.append(f"  ABORTING: {len(broken)} credential(s) are dead. "
-                     f"Nothing else in this run would have worked.")
+        lines.append(open_line(f"  ABORTING: {len(broken)} credential(s) are dead. "
+                               f"Nothing else in this run would have worked."))
     return (not broken), lines

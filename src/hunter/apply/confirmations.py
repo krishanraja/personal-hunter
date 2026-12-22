@@ -83,18 +83,43 @@ def matches_company(company: str, subject: str, snippet: str, sender: str) -> bo
     return any(t in hay for t in tokens)
 
 
-def fetch(cfg: Config, *, query: str = QUERY, limit: int = 40) -> list[dict]:
-    """[{message_id, subject, snippet, sender, date}] for likely acknowledgements."""
+# Gmail's own ceiling for one page of message ids.
+PAGE = 500
+
+
+def fetch(cfg: Config, *, query: str = QUERY, limit: int = 40,
+          capped: list | None = None) -> list[dict]:
+    """[{message_id, subject, snippet, sender, date}] for likely acknowledgements.
+
+    Every page of the search is followed until `limit`. Until 2026-12-22 only
+    the first page was read, so the reply step saw the newest 200 of 120 days
+    and an older rejection stayed "silent" for good. `capped`, when given, gets
+    one entry when the search held more than `limit`: the caller says so rather
+    than passing a part of the mailbox off as all of it."""
     token = GoogleOAuth(cfg).access_token()
     h = {"Authorization": "Bearer " + token}
-    r = requests.get(f"{GMAIL}/messages", headers=h, timeout=45,
-                     params={"q": query, "maxResults": limit})
-    if r.status_code == 403:
-        raise ConfirmError(
-            "Gmail read is not granted yet. Run: python -m hunter.oauth_grant")
-    r.raise_for_status()
+    stubs: list[dict] = []
+    page = ""
+    while True:
+        params = {"q": query, "maxResults": min(PAGE, limit - len(stubs))}
+        if page:
+            params["pageToken"] = page
+        r = requests.get(f"{GMAIL}/messages", headers=h, timeout=45, params=params)
+        if r.status_code == 403:
+            raise ConfirmError(
+                "Gmail read is not granted yet. Run: python -m hunter.oauth_grant")
+        r.raise_for_status()
+        body = r.json()
+        stubs += body.get("messages", []) or []
+        page = body.get("nextPageToken") or ""
+        if not page:
+            break
+        if len(stubs) >= limit:
+            if capped is not None:
+                capped.append(limit)
+            break
     out = []
-    for stub in r.json().get("messages", []) or []:
+    for stub in stubs[:limit]:
         m = requests.get(f"{GMAIL}/messages/{stub['id']}", headers=h, timeout=45,
                          params={"format": "metadata",
                                  "metadataHeaders": ["Subject", "From", "Date"]})
