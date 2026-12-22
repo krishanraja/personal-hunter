@@ -16,7 +16,7 @@ Two alerts, and deliberately only two:
 
   SOMETHING IS WRONG, when the system is not doing its job: no successful run
   in eight days, an approval sitting unanswered, a sourcing run that found
-  nothing twice running, an invariant that could not be repaired. This is the
+  nothing twice running, a source that broke, nothing scored or built in weeks, an invariant that could not be repaired. This is the
   one that stops a silent stall lasting a fortnight.
 
 Every alert is deduplicated through hunter_alerts on a fingerprint that
@@ -62,6 +62,12 @@ WRITER_HOURS = 36
 # One role's letter refused this many times: the routine keeps writing what
 # the check will not take, and asks again for ever without a word.
 LETTER_FAILS = 3
+# He scores, or nothing builds. From 19 November to 21 December 2026 nine
+# batches reached him, none was scored, no package was built, and every check
+# here read clean, because each one asks whether hunter ran and none asked
+# whether anything came of it.
+SCORE_DAYS = 7
+PACKAGE_DAYS = 14
 
 
 def _now() -> datetime.datetime:
@@ -164,6 +170,17 @@ def batch_state(rows, skipped: set | None = None) -> dict:
             "skipped_read": skipped is not None}
 
 
+# How many roles the email asks him to score first.
+BEST = 3
+
+
+def _ai_score(r) -> int:
+    try:
+        return int(float(r.cell(AI_SCORE) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def review_email(rows, staged: int, *, state: dict | None = None,
                  top: int = 12, notes: list[str] | None = None,
                  batches=None, act_url: str = "") -> tuple[str, str, str]:
@@ -177,12 +194,7 @@ def review_email(rows, staged: int, *, state: dict | None = None,
     skipped = st.get("skipped")
     fresh = [r for r in rows if _to_score(r, skipped)]
 
-    def score_of(r):
-        try:
-            return int(float(r.cell(AI_SCORE) or 0))
-        except (TypeError, ValueError):
-            return 0
-
+    score_of = _ai_score
     fresh.sort(key=score_of, reverse=True)
     subject = (f"{staged} new role{'s' if staged != 1 else ''} to review, "
                f"{st['to_review']} waiting in total")
@@ -201,6 +213,15 @@ def review_email(rows, staged: int, *, state: dict | None = None,
     unsure = "" if st.get("skipped_read", True) else (
         " (that may include blanks you have already scored past; hunter could "
         "not read which)")
+    # One thing to do, named. A list of a hundred was scored by nobody for a
+    # month; three names at the top is a minute.
+    best = fresh[:BEST]
+    if best:
+        head.insert(0, "<p style='margin:0 0 14px'><b>The one thing to do: score "
+                       + ("this role" if len(best) == 1 else f"these {len(best)}")
+                       + " first.</b> "
+                       + "; ".join(f"{_esc(r.company)}, {_esc(r.role)}" for r in best)
+                       + ".</p>")
     head.append(
         f"<p style='margin:0 0 18px;color:#555'>{st['to_review']} to score{unsure}, "
         f"{st['approved']} you want (a Yes or a score of 7 or more), "
@@ -254,6 +275,9 @@ def review_email(rows, staged: int, *, state: dict | None = None,
 
     text_lines = [f"{staged} new roles staged. {st['to_review']} waiting for you.",
                   pipeline_url(), ""]
+    if best:
+        text_lines.insert(2, "Score first: " + "; ".join(f"{r.company}, {r.role}"
+                                                         for r in best))
     for r in fresh[:top]:
         text_lines.append(f"  {score_of(r)}  {r.company} - {r.role} "
                           f"({r.cell('Location')}, {r.cell('Comp')})")
@@ -283,6 +307,7 @@ def send_review_ready(cfg: Config, rows, staged: int, *,
                                        notes=notes, batches=batches, act_url=hunt_url(cfg))
     out = notify.send_email(cfg, subject, body, text=text)
     mark_sent(cfg, REVIEW_READY, fp, {"staged": staged, **st})
+    mailed_today(cfg, mark=True)
     return {"sent": bool(out.get("sent")), "subject": subject, **st}
 
 
@@ -380,6 +405,98 @@ def canon_problem(cfg: Config) -> dict | None:
             "record_run": True}
 
 
+APIFY_PREFIX = "paid-sweep-token:"
+SOURCE_PREFIX = "source:"
+# What stops hunter itself, and is told at once. Everything else is a thing to
+# do or to know, and waits for a day with no other mail from hunter in it (his
+# agreement 2026-11-24, issue 70: one email a day at most, and a failing run
+# at once but only once).
+URGENT = frozenset({COLUMNS_CHANGED, APPLIED_CHANGED, CANON_DISAGREES, SHEET_UNOPENED,
+                    "runs are failing", "no runs on record", "the schedule has stopped",
+                    "a batch could not run"})
+DAY_PREFIX = "mailed:"
+
+
+def mailed_today(cfg: Config, *, mark: bool = False) -> bool:
+    """Whether hunter has already written to him today. The mark sits beside
+    the watchdog's own, under a prefix forget_cleared never touches."""
+    fp = f"{DAY_PREFIX}{_now():%Y-%m-%d}"
+    if mark:
+        mark_sent(cfg, TROUBLE, fp, {})
+        return True
+    return already_sent(cfg, TROUBLE, fp)
+
+
+def paid_source_problem(cfg: Config) -> dict | None:
+    """The paid sweep's token, asked of Apify itself: a free read of the
+    account. The first refused sweep of 12 November was one line in a green
+    run, and so were the next ten."""
+    from .preflight import paid_source_refused
+    token = cfg.optional("hunter_apify_token")
+    if not token:
+        return None
+    status = paid_source_refused(token)
+    if not status:
+        return None
+    return {"kind": "the paid LinkedIn sweep is refused",
+            "fingerprint": f"{APIFY_PREFIX}{status}",
+            "detail": f"Apify refuses hunter's token ({status}), so no batch has any "
+                      f"LinkedIn role in it. Make a new token in the Apify console "
+                      f"(Settings, API and Integrations) and put it in system_config "
+                      f"as hunter_apify_token."}
+
+
+def failed_sources(runs: list[dict]) -> list[str]:
+    """The sources that broke in each of the last two batches (run.source
+    _failed, kept on the run's record). One batch is a blip."""
+    batches = [r for r in runs if isinstance(r.get("metadata"), dict)
+               and r["metadata"].get("discovered") is not None][:2]
+    if len(batches) < 2:
+        return []
+    first, second = ((b["metadata"].get("sources_failed") or []) for b in batches)
+    return [s for s in first if s in second]
+
+
+def stall_problems(cfg: Config, sheet=None) -> list[dict]:
+    """Roles are waiting and nothing is coming of them: nothing scored in a
+    week, or no package in two. Asked again once a week while it lasts, with
+    the few best roles as the one thing to do. Never raised when nothing is
+    waiting on him."""
+    from .sheet import HEADERS
+    rows = sheet.read_pipeline(list(HEADERS)) if sheet is not None else []
+    skipped = passed_over(cfg)
+    waiting = sorted((r for r in rows if _to_score(r, skipped)), key=_ai_score,
+                     reverse=True)
+    if not waiting:
+        return []
+
+    def newest(table: str, column: str, **where) -> float | None:
+        got = db_get(cfg, table, {"select": column, "order": f"{column}.desc.nullslast",
+                                  "limit": "1", **where})
+        return _age_days(got[0].get(column)) if got else None
+
+    scored = newest("hunter_krish_ratings", "first_seen_at", kind="eq.scored")
+    built = newest("hunter_seen_roles", "package_built_at",
+                   package_built_at="not.is.null")
+    said = []
+    if scored is None or scored > SCORE_DAYS:
+        said.append("no role has been scored" + (
+            f" for {scored:.0f} days" if scored is not None else " yet"))
+    if built is None or built > PACKAGE_DAYS:
+        said.append("no CV or letter has been built" + (
+            f" for {built:.0f} days" if built is not None else " yet"))
+    if not said:
+        return []
+    best = "; ".join(f"{r.company}, {r.role}" for r in waiting[:BEST])
+    facts = " and ".join(said)
+    return [{"kind": "nothing is being scored or built",
+             "fingerprint": "nothing-built:" + _reminder_week(),
+             "public": f"{facts}; {len(waiting)} role(s) waiting on him",
+             "detail": f"{facts[0].upper()}{facts[1:]}, and {len(waiting)} role(s) are "
+                       f"waiting. The one thing to do: put a 1 to 10 in K, Krish Score, "
+                       f"on these first: {best}. 7 or more builds the CV and letter."}]
+
+
 def writer_problems(cfg: Config, now: datetime.datetime | None = None) -> list[dict]:
     """The writer stopped, or stuck on one role: letters, and since
     2026-10-26 the form answers Prepare waits on. Counts only."""
@@ -464,7 +581,7 @@ def trouble_checks(cfg: Config, sheet=None, *, observed: dict | None = None,
             seen["clean"].append(CANON_PREFIX)
 
     runs = db_get(cfg, "workflow_runs",
-                  {"select": "run_at,status,outcome,workflow_name,error_message",
+                  {"select": "run_at,status,outcome,workflow_name,error_message,metadata",
                    "agent_id": "eq.hunter", "order": "run_at.desc", "limit": "12"})
     ok_runs = [r for r in runs if str(r.get("status") or "").lower()
                in ("success", "ok", "completed")]
@@ -474,7 +591,9 @@ def trouble_checks(cfg: Config, sheet=None, *, observed: dict | None = None,
                     "detail": "workflow_runs has no successful hunter run at all"})
     elif age > STALL_DAYS:
         out.append({"kind": "the schedule has stopped",
-                    "fingerprint": f"stalled:{int(age)}d",
+                    # The run it stopped after, never the days since: those
+                    # change every day, and so did the email.
+                    "fingerprint": f"stalled:{str(ok_runs[0]['run_at'])[:10]}",
                     "detail": f"the last successful run was {age:.0f} days ago. "
                               f"Check the Actions schedule and the repository "
                               f"secrets."})
@@ -484,8 +603,17 @@ def trouble_checks(cfg: Config, sheet=None, *, observed: dict | None = None,
              in ("failed", "error")]
     if len(fails) >= 2:
         why = (fails[0].get("error_message") or "")[:160]
+        # Once per failure: the first failed run since the last good one names
+        # it, so a failure that lasts a week is one email and not seven.
+        streak = []
+        for r in real:
+            if str(r.get("status") or "").lower() not in ("failed", "error"):
+                break
+            streak.append(r)
+        since = (streak or fails)[-1]
         out.append({"kind": "runs are failing",
-                    "fingerprint": f"failing:{str(fails[0].get('run_at'))[:10]}",
+                    "fingerprint": f"failing:{str(since.get('run_at'))[:10]}",
+                    "public": f"{len(fails)} of the last 3 runs failed",
                     "detail": f"{len(fails)} of the last 3 runs failed. {why}"})
 
     # A reminder, not an alarm: at most once a calendar week each. The key
@@ -506,6 +634,7 @@ def trouble_checks(cfg: Config, sheet=None, *, observed: dict | None = None,
         names = ", ".join(f"{a.get('company')} {a.get('role')}" for a in opened[:4])
         out.append({"kind": "did you send these?",
                     "fingerprint": "opened:" + _reminder_week(),
+                    "public": f"{len(opened)} form(s) opened and not reported sent",
                     "detail": f"You opened the filled form for {names} more than a day "
                               f"ago and hunter never heard it was sent. If you sent it, "
                               f"type Applied in column A of its Pipeline row; hunter "
@@ -516,6 +645,8 @@ def trouble_checks(cfg: Config, sheet=None, *, observed: dict | None = None,
         names = ", ".join(f"{a.get('company')} {a.get('role')}" for a in old[:4])
         out.append({"kind": "applications waiting on you",
                     "fingerprint": "awaiting:" + _reminder_week(),
+                    "public": f"{len(old)} filled application(s) waiting more than "
+                              f"{APPROVAL_DAYS} days",
                     "detail": f"{len(old)} filled application(s) have been waiting "
                               f"more than {APPROVAL_DAYS} days: {names}"})
 
@@ -523,6 +654,30 @@ def trouble_checks(cfg: Config, sheet=None, *, observed: dict | None = None,
         out.extend(writer_problems(cfg))
     except Exception as e:
         print(f"watchdog: the letter writer not read ({e.__class__.__name__})")
+
+    # The sources, and whether anything is coming of what they find.
+    lost = failed_sources(real)
+    if lost:
+        out.append({"kind": "a source has failed two batches running",
+                    "fingerprint": SOURCE_PREFIX + _digest(sorted(lost)),
+                    "detail": f"{' and '.join(lost)} gave the last two batches nothing "
+                              f"because it failed, not because nothing was there."})
+    elif runs:
+        seen["clean"].append(SOURCE_PREFIX)
+    # Asked by the scheduled watchdog alone, as canon is: one more read each.
+    if check_canon:
+        try:
+            found = paid_source_problem(cfg)
+            if found:
+                out.append(found)
+            else:
+                seen["clean"].append(APIFY_PREFIX)
+        except Exception as e:
+            print(f"watchdog: the paid sweep's token not checked ({e.__class__.__name__})")
+        try:
+            out.extend(stall_problems(cfg, sheet))
+        except Exception as e:
+            print(f"watchdog: scores and packages not read ({e.__class__.__name__})")
 
     # A batch the schedule could not get through. schedule.decide stops after
     # two attempts at one slot rather than paying again for a failure nobody
@@ -543,11 +698,13 @@ def trouble_checks(cfg: Config, sheet=None, *, observed: dict | None = None,
     except Exception:
         pass
 
+    # The counts live in metadata; outcome is the summary sentence. This read
+    # outcome alone until 2026-12-22, so on a real record it never fired.
     recent = real[:4]
-    empty = [r for r in recent
-             if isinstance(r.get("outcome"), dict)
-             and (r["outcome"] or {}).get("staged") == 0
-             and (r["outcome"] or {}).get("discovered", 0) > 0]
+    counted = lambda r: next((x for x in (r.get("metadata"), r.get("outcome"))
+                              if isinstance(x, dict) and x), {})
+    empty = [r for r in recent if counted(r).get("staged") == 0
+             and (counted(r).get("discovered") or 0) > 0]
     if len(empty) >= 2:
         out.append({"kind": "sourcing is finding nothing",
                     "fingerprint": f"empty-sourcing:{str(recent[0].get('run_at'))[:10]}",
@@ -658,9 +815,16 @@ def send_trouble(cfg: Config, *, force: bool = False, sheet=None,
             from .report import report_run
             report_run(cfg, started_at=_now(), ok=False, counts={}, spend_usd=0.0,
                        summary_line=p["kind"], error=p["detail"])
+    if not force and not any(p["kind"] in URGENT for p in fresh) and mailed_today(cfg):
+        return {"sent": False, "problems": len(problems),
+                "reason": f"{len(fresh)} to tell him, held until tomorrow: hunter has "
+                          f"already written to him today"}
+    # What is broken first, then what is waiting on him.
+    fresh = sorted(fresh, key=lambda p: p["kind"] not in URGENT)
     subject, body, text = trouble_email(fresh)
     out = notify.send_email(cfg, subject, body, text=text)
     for p in fresh:
         mark_sent(cfg, TROUBLE, p["fingerprint"], {"kind": p["kind"]})
+    mailed_today(cfg, mark=True)
     return {"sent": bool(out.get("sent")), "problems": len(fresh),
             "kinds": [p["kind"] for p in fresh]}

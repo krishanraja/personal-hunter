@@ -36,6 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 
 from . import verdicts
+from .publiclog import open_line, private
 from .sheet import (AI_SCORE, BUILT_STATUSES, DATA_START_ROW, DEFAULTS_BY_NAME,
                     HIS_COLS, KRISH_REACTION, KRISH_SCORE, PACKAGE_STATUSES,
                     PKG_DEAD, Sheet, cell_range, says_duplicate)
@@ -53,9 +54,12 @@ class Finding:
 
     def line(self) -> str:
         mark = {OK: "ok  ", WATCH: "note", BROKEN: "FIX "}[self.state]
-        out = f"{mark} {self.name}: {self.detail}"
+        # What a check found can name rows, so on a public log only an ok says
+        # more than which check it was (publiclog.py).
+        detail = self.detail if self.state == OK else private(self.detail)
+        out = f"{mark} {self.name}: {detail}"
         if self.repaired:
-            out += f" -> {self.repaired}"
+            out += f" -> {private(self.repaired)}"
         return out
 
 
@@ -535,5 +539,5 @@ def enforce(sheet: Sheet, canon_headers: list[str], *, apply: bool = True,
     still = [f for f in after if f.state == BROKEN]
     return {"findings": findings, "repaired": repaired,
             "still_broken": [f.name for f in still],
-            "lines": ["sheet invariants:"] + [f"  {f.line()}" for f in findings],
+            "lines": ["sheet invariants:"] + [open_line(f"  {f.line()}") for f in findings],
             "ok": not still}

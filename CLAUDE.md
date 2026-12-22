@@ -347,6 +347,11 @@ about 0: what reached him was ordered no better than chance.
   `learn.*`, `hunter_verdict_events`, `krish_verdict` or G12. Fed to the
   free-text inference, six of them would have become company blocks,
   including one at a company he scored 7 for another role.
+- **The log says it through one door** (`publiclog.py`, 2026-12-22). Every
+  print in `run.py` is `say`, the workflow sets `HUNTER_PUBLIC_LOG`, and there
+  an indented line is counted, a name in `private()` is dropped and a role id,
+  link or address is masked. Mark a name when you print one;
+  `tests/test_public_log.py` fails on a bare one.
 - **The repo is public.** No reaction text and no real company beside one of
   his scores in any repo file, fixture, test or log line. Counts only.
   `approvals` prints counts and neutral outcomes on every path, never the
@@ -623,7 +628,7 @@ Spearman -0.19.
   ruling on the seat). A link is enough (`sentlink.py`, 2026-11-15): dispatch
   the workflow with command `stage-sent` and extra `LINK --apply`; a LinkedIn
   link is staged from the employer's own board when it holds the same title.
-  Drop a link's query string first, since `&` breaks the workflow's shell.
+  A link with `&` in it is safe since 2026-12-22.
   A person he names for a role becomes a Control
   Center card (`doorin.named_card`). Freshness is recorded
   (`posted_at`, `posted_source`) and shown at AG, Posted (canon 9.13 since
@@ -698,8 +703,9 @@ estate clean-up had filed under ARCHIVE.
   - <Role>`, holding the CV, the letter and both PDFs; templates in `Masters/`,
   previews in `Previews/<label>`.
 - **The hourly `drive-sweep`** files anything new at the top of his Drive, from
-  any app or session, into Inbox from My AI, reads it back and tells him in one
-  line. It never deletes and never touches his own top-level items,
+  any app or session, into Inbox from My AI and reads it back. It says so in
+  its log and mails nobody (his agreement 2026-11-24, issue 70). It never
+  deletes and never touches his own top-level items,
   FamilyContentLibrary or KeePass, and refuses to run while the inbox is not a
   folder at the top. Its log carries counts only.
 - **Claude sessions** in this repo and control-center run
@@ -749,6 +755,25 @@ could see the line going down.
   when the funnel drifts is a judgement, and it is his.
 
 ---
+
+## 5b. A green run is not a turning loop
+
+From 12 November to 21 December 2026 the paid LinkedIn sweep was refused in
+every batch, the a16z board read nothing, no role was scored and no package was
+built. Every run was green and the watchdog said nothing was new.
+
+- **A source that breaks says so by name** (`run.source_failed`): in the review
+  email, on the run's record, and from the watchdog when it breaks two batches
+  running. A page that loads and parses to nothing is a break, not a quiet week.
+- **The paid token is asked, not assumed** (`preflight.paid_source_refused`), a
+  free read of the account.
+- **Nothing scored in 7 days or built in 14, with roles waiting, is an alarm**
+  (`alerts.stall_problems`), once a week, naming the three to score first.
+- **One email a day**, except for what stops hunter itself (`alerts.URGENT`),
+  which goes at once and once per failure.
+- **`northstar.py` counts the North Star number** and `stats` prints it. How a
+  first build ended is recorded as it happens, because the build that passes
+  writes over the refusal before it. No record is "not measured", never zero.
 
 ## 6. What Krish downloads is `main`
 
@@ -927,6 +952,8 @@ src/hunter/
   sources/consider.py  Sequoia's board: every open role, with pay, and its boards
   prospect.py       companies he has not named, found in what hunter discards
   targets.py        his Target Companies tab, read as policy and written back
+  northstar.py      the North Star number, counted from first builds and his scores
+  publiclog.py      what a run may say in a log anyone can read
   batchstats.py     accept rate per batch. The number nobody was watching
   ratings.py        his Krish Score and Reaction, recorded per role, never read as verdicts
   leave.py          what leaves Pipeline for Applied on his score, and what comes back
@@ -957,7 +984,7 @@ docs/DOOR_IN.md       leaders first, roles second: the thesis and plan
 docs/history/         LOG.md and past closeout notes. Records, never current state
 docs/ONE_SYSTEM.md    the four layers, where every command lives, and the record of the move
 docs/ROUTINE_WRITER.md  the subscription routine that writes the prose, and what it may touch
-tests/                offline; 2618 passed on 2026-12-21
+tests/                offline; 2646 passed on 2026-12-22
   test_taste.py       the bar, measured against his own verdicts
   test_company_taste.py          the company bar, against the companies he chose
   fixtures/krish_verdicts.json   154 roles he ruled on. Ground truth

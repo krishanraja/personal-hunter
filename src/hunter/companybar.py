@@ -37,6 +37,7 @@ import re
 
 from . import lookalike, universe
 from .config import Config
+from .publiclog import private
 
 BAR = 2
 NOT_HIS_FUNCTION = re.compile(
@@ -125,5 +126,5 @@ def apply(cfg: Config, candidates: list, *, top_keys: set, max_usd: float = 1.0,
         cut.append(c)
     if cut:
         lines.append(f"company bar: {len(cut)} role(s) cut without a judge call, at "
-                     + ", ".join(sorted({c.role.company for c in cut})[:8]))
+                     + private(", ".join(sorted({c.role.company for c in cut})[:8])))
     return kept, cut, lines

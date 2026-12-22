@@ -63,7 +63,10 @@ DEFENCE = re.compile(
     r"\bsystems? (?:america|the (?:us|dod|pentagon)) (?:and its partners )?needs?\b",
     re.I)
 
-_OBJ = re.compile(r'\{\\"id\\":\\"consider:')
+# The id's prefix names the system the board runs on, and the board moved from
+# one to another on 2026-11-26: "consider:" became "ats:" and every query read
+# zero jobs for a month while the run said "0 family postings" and was green.
+_OBJ = re.compile(r'\{\\"id\\":\\"(?:consider|ats):')
 
 
 def _field(obj: str, key: str) -> str | None:
@@ -203,6 +206,13 @@ def board_probe_plan(companies: list[dict], cache: dict, *,
     return out[:cap]
 
 
+def unreadable(postings: list, failed: list[str], asked: int) -> bool:
+    """The board gave nothing on any query. These are the commonest titles a
+    portfolio of 850 companies posts, so an empty board is a changed page or a
+    refused one, never a quiet week."""
+    return not postings and len(failed) >= asked
+
+
 def family_sweep(queries: list[str] | None = None) -> tuple[list[RolePosting], list[str]]:
     """Postings from every family query, and the queries that failed."""
     postings: list[RolePosting] = []
@@ -213,6 +223,11 @@ def family_sweep(queries: list[str] | None = None) -> tuple[list[RolePosting], l
             jobs = fetch_family(q)
         except Exception as e:
             failed.append(f"{q}: {e.__class__.__name__}")
+            continue
+        if not jobs:
+            # The page answered and nothing on it reads as a job. For one query
+            # that can be true; for all of them the page changed (unreadable).
+            failed.append(f"{q}: loaded, no job read")
             continue
         for j in jobs:
             key = j["apply_url"] or f"{j['company_slug']}:{j['title']}"

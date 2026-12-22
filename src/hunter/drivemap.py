@@ -301,30 +301,6 @@ def sweep(db, m: DriveMap, *, apply: bool) -> dict:
     return {"top": len(items), "strays": len(strays), "moved": moved}
 
 
-def tell(cfg, moved: list[dict]) -> bool:
-    """One email line about what the sweep filed, to him only, once per set of
-    files. The public log never carries the names; this email does, because
-    they are his own files."""
-    if not moved:
-        return False
-    import hashlib
-    from . import alerts
-    from .notify import send_email
-    fp = hashlib.sha256(",".join(sorted(f["id"] for f in moved)).encode()).hexdigest()[:16]
-    if alerts.already_sent(cfg, "drive_sweep", fp):
-        return False
-    names = ", ".join(f.get("name", "?") for f in moved[:10])
-    more = f" and {len(moved) - 10} more" if len(moved) > 10 else ""
-    line = (f"{len(moved)} file(s) landed at the top of your Drive and are now in "
-            f"{INBOX_NAME}: {names}{more}. Nothing was deleted.")
-    out = send_email(cfg, "Hunter filed stray files into your inbox folder",
-                     f"<p>{alerts._esc(line)}</p>", text=line)
-    if out.get("sent"):
-        alerts.mark_sent(cfg, "drive_sweep", fp, {"count": len(moved)})
-        return True
-    return False
-
-
 # ---------- filing what hunter made before the registry ----------
 
 def _month(stamp: str) -> datetime.date:
