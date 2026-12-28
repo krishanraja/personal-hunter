@@ -7,6 +7,7 @@ import re
 
 import requests
 
+from .. import polite
 from ..sources import RolePosting
 
 API = "https://boards-api.greenhouse.io/v1/boards"
@@ -18,7 +19,7 @@ def _strip_html(s: str) -> str:
 
 
 def board(slug: str) -> list[RolePosting]:
-    r = requests.get(f"{API}/{slug}/jobs", params={"content": "true"}, timeout=30)
+    r = polite.ask(requests.get, f"{API}/{slug}/jobs", params={"content": "true"}, timeout=30)
     r.raise_for_status()
     out = []
     for j in r.json().get("jobs", []):
@@ -36,7 +37,7 @@ def board(slug: str) -> list[RolePosting]:
 def fetch_posting(slug: str, job_id: str) -> tuple[bool, str, str]:
     url = f"{API}/{slug}/jobs/{job_id}"
     r = requests.get(url, timeout=30)
-    if r.status_code == 404:
+    if r.status_code in polite.GONE:
         return False, "", url
     r.raise_for_status()
     j = r.json()

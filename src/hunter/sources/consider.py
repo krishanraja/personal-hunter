@@ -28,6 +28,7 @@ import re
 
 import requests
 
+from .. import polite
 from . import RolePosting
 
 UA = {"User-Agent": "Mozilla/5.0 (compatible; hunter/1.0)"}
@@ -63,7 +64,7 @@ class Board:
         self.timeout = timeout
         self.s = requests.Session()
         self.s.headers.update(UA)
-        page = self.s.get(f"{self.host}/jobs", timeout=timeout)
+        page = polite.ask(self.s.get, f"{self.host}/jobs", timeout=timeout)
         page.raise_for_status()
         m = TOKEN.search(page.text)
         if not m:
@@ -71,7 +72,7 @@ class Board:
         self.headers = {"Accept": "application/json", "x-csrf-token": m.group(1)}
 
     def _post(self, path: str, body: dict) -> dict:
-        r = self.s.post(f"{self.host}/api-boards/{path}", json=body,
+        r = polite.ask(self.s.post, f"{self.host}/api-boards/{path}", json=body,
                         headers=self.headers, timeout=self.timeout)
         r.raise_for_status()
         return r.json()

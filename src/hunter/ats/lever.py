@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import requests
 
+from .. import polite
 from ..sources import RolePosting
 
 API = "https://api.lever.co/v0/postings"
 
 
 def board(slug: str) -> list[RolePosting]:
-    r = requests.get(f"{API}/{slug}", params={"mode": "json"}, timeout=30)
+    r = polite.ask(requests.get, f"{API}/{slug}", params={"mode": "json"}, timeout=30)
     r.raise_for_status()
     out = []
     for j in r.json():
@@ -25,7 +26,7 @@ def board(slug: str) -> list[RolePosting]:
 def fetch_posting(slug: str, posting_id: str) -> tuple[bool, str, str]:
     url = f"{API}/{slug}/{posting_id}"
     r = requests.get(url, timeout=30)
-    if r.status_code == 404:
+    if r.status_code in polite.GONE:
         return False, "", url
     r.raise_for_status()
     j = r.json()

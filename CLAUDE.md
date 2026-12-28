@@ -767,6 +767,20 @@ built. Every run was green and the watchdog said nothing was new.
 - **A source that breaks says so by name** (`run.source_failed`): in the review
   email, on the run's record, and from the watchdog when it breaks two batches
   running. A page that loads and parses to nothing is a break, not a quiet week.
+  Since 2026-12-28 this covers the learned boards (a system that fails on more
+  than half of its boards, `run.sweep_boards`) and the a16z newsletter, which
+  answers 403 to GitHub's machines and 200 to the same request from elsewhere.
+- **A refusal or an outage is unknown, never dead** (`polite.py`). Only a 404, a
+  410 or a page that loaded properly and says so closes a posting; every other
+  answer raises, and the row waits. The same holds for a board probe (never
+  remembered as a miss for a week), a portfolio cut short (marked partial, asked
+  again next run) and a company's own site (asked once under hunter's own name,
+  then marked unread). A 429 or 503 is asked once more after the wait it names,
+  if that is short.
+- **An unknown spend starts nothing.** When neither the ledger nor Apify can say
+  what the month has cost, the paid run is refused. `hunter_apify_builds` in
+  system_config, a JSON object of actor id to build, pins an actor's build;
+  absent, each runs its author's default. The log prints the build a run used.
 - **The paid token is asked, not assumed** (`preflight.paid_source_refused`), a
   free read of the account.
 - **Nothing scored in 7 days or built in 14, with roles waiting, is an alarm**
@@ -963,6 +977,7 @@ src/hunter/
   targets.py        his Target Companies tab, read as policy and written back
   northstar.py      the North Star number, counted from first builds and his scores
   publiclog.py      what a run may say in a log anyone can read
+  polite.py         asking a site: one short wait on a rate limit, and unread is never gone
   dispatch.py       which command a workflow run was asked for, its words kept out of the log
   batchstats.py     accept rate per batch. The number nobody was watching
   ratings.py        his Krish Score and Reaction, recorded per role, never read as verdicts
@@ -994,7 +1009,7 @@ docs/DOOR_IN.md       leaders first, roles second: the thesis and plan
 docs/history/         LOG.md and past closeout notes. Records, never current state
 docs/ONE_SYSTEM.md    the four layers, where every command lives, and the record of the move
 docs/ROUTINE_WRITER.md  the subscription routine that writes the prose, and what it may touch
-tests/                offline; 2646 passed on 2026-12-22
+tests/                offline; 2737 passed on 2026-12-28
   test_taste.py       the bar, measured against his own verdicts
   test_company_taste.py          the company bar, against the companies he chose
   fixtures/krish_verdicts.json   154 roles he ruled on. Ground truth

@@ -184,14 +184,15 @@ the seat. That is a new surface, and these are the ways it can go wrong.
 
 | Case | What happens |
 |---|---|
-| A company's site answers 403 to hunter | **repaired.** Retried with a browser user agent, then its about page, then the opening of its own job postings. Gamma and Perplexity both needed this. |
+| A company's site answers 403 to hunter | **reported.** Asked once under hunter's own name and left unread; a refusal is an answer (CLAUDE.md section 9). The company is described by its portfolio board or the opening of its own postings, or stays `needs evidence` with the refusal as the reason. Until 2026-12-28 it was asked again with a browser user agent. |
 | A homepage renders client side and leaves only class names | **repaired.** `_is_prose` refuses markup leakage and nav furniture, so a Tailwind selector string is never stored as a description. Krea and Reddit both produced one. |
 | The slug guess lands on a different company | **reported.** The resolved host must be the company's own, so a redirect to a registrar is refused. Where a name match is all hunter has, the evidence line on his tab says "site matched by name only, worth checking". Perplexity, Gamma and Krea each hit this. |
 | A model returns a fact with no citation | **repaired.** A `Fact` cannot be constructed without a source, so the field is dropped rather than stored. |
 | A model answers "no published figure found" instead of null | **repaired.** `NON_ANSWER` drops it, because that sentence would otherwise be scored as an observation. |
 | A portfolio board reports head_count as a band index | **repaired.** It is not read at all. 1Password comes back as 5. |
 | Nothing can be established about a company | **reported.** Status is `needs evidence`, it does not enter the sweep set, and roles from it are ranked rather than refused. |
-| A firm's portfolio board stops answering | **reported.** The firm is named in the run summary. It is never silently absent. |
+| A firm's portfolio board stops answering | **reported.** The firm is named in the run summary. It is never silently absent. One cut short part way is marked PARTIAL, and either is asked again at the next run rather than after a week. |
+| A reader still calls itself a browser | **open.** The LinkedIn posting read (`ats/linkedin.py`) and the plain posting read (`run.PLAIN_UA`) send a browser user agent. `tests/test_unknown_not_dead.py` fails on a third. |
 
 ### Scoring and the gate
 

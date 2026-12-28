@@ -27,6 +27,7 @@ import re
 import requests
 from datetime import datetime, timezone
 
+from . import polite
 from .company import Fact, Facts, GUESS_CAVEAT
 from .config import Config, db_get, db_insert, ALL_ROWS
 from .sources import slugify
@@ -238,30 +239,28 @@ def _is_prose(text: str) -> bool:
     return long_tokens <= 1
 
 
-# Some marketing sites refuse a bot-shaped user agent outright (Gamma
-# answered 403 to hunter and 200 to a browser string) and some render
-# everything client side, leaving the homepage empty of prose. Both were
-# silently costing companies their category score, which is the one
-# component without which nothing can be scored at all.
-BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                            "AppleWebKit/537.36 (KHTML, like Gecko) "
-                            "Chrome/128.0 Safari/537.36",
-              "Accept": "text/html,application/xhtml+xml"}
+# Some marketing sites render everything client side, leaving the homepage
+# empty of prose; the about page is usually plain. Some refuse hunter
+# outright. Until 2026-12-28 a refused read was asked again with a Chrome user
+# agent. A refusal is an answer (CLAUDE.md section 9), so the site is now left
+# unread and says so, and the company is described by its portfolio board or
+# its own postings, or stays without a score.
+UNREAD = "unread: "
 ABOUT_PATHS = ("/about", "/about-us", "/company", "/home")
 
 
 def _fetch(url: str, timeout: int) -> tuple[str, str, str]:
-    """(html, final_url, note). Tried politely first, then as a browser."""
-    for headers in (UA, BROWSER_UA):
-        try:
-            r = requests.get(url, headers=headers, timeout=timeout,
-                             allow_redirects=True)
-        except Exception as e:
-            return "", "", f"site fetch failed: {e.__class__.__name__}"
-        if r.status_code < 400:
-            return r.text, str(r.url), ""
-        note = f"site answered {r.status_code}"
-    return "", "", note
+    """(html, final_url, note), asked once under hunter's own name. A note
+    that starts UNREAD means nothing is known about what the page says."""
+    try:
+        r = requests.get(url, headers=UA, timeout=timeout, allow_redirects=True)
+    except Exception as e:
+        return "", "", f"{UNREAD}site fetch failed: {e.__class__.__name__}"
+    if r.status_code >= 400:
+        return "", "", f"{UNREAD}site answered {r.status_code}"
+    if polite.is_challenge(r.text):
+        return "", "", f"{UNREAD}site answered with a bot check"
+    return r.text, str(r.url), ""
 
 
 def site_facts(url: str, timeout: int = 20) -> tuple[dict, list[str]]:
@@ -488,7 +487,9 @@ def restore(row: dict):
              for c in (raw or []) if isinstance(c, dict)]
     return CompanyScore(slug=row.get("slug", ""), name=row.get("name") or "",
                         total=float(row.get("total") or 0), components=comps,
-                        status=row.get("status") or "")
+                        status=row.get("status") or "",
+                        unread=(row.get("why") or "").split("; ")[0]
+                        if (row.get("why") or "").startswith(UNREAD) else "")
 
 
 # The opening of a job description is almost always the company describing

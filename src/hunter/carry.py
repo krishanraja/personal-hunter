@@ -25,6 +25,7 @@ import datetime
 import hashlib
 import re
 
+from . import polite
 from .config import ALL_ROWS, Config, db_get, db_patch
 
 OPEN, CLOSED, UNKNOWN = "open", "closed", "unknown"
@@ -45,8 +46,10 @@ LI_GUEST = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{}"
 
 def linkedin_state(status: int, html: str) -> str:
     """The public posting page, read as it stands. A 404 or 410 is a removed
-    posting; anything else unreadable (429, 5xx) is unknown."""
+    posting; anything else unreadable (429, 5xx, a bot check) is unknown."""
     if status == 200:
+        if polite.is_challenge(html):
+            return UNKNOWN
         return CLOSED if _LI_CLOSED in (html or "") else OPEN
     return CLOSED if status in (404, 410) else UNKNOWN
 
@@ -56,7 +59,8 @@ def posting_state(row: dict, *, board_key, fetchers: dict, get) -> str:
 
     The employer's link first, then the posting link: a Greenhouse, Ashby or
     Lever posting is asked of its board's API; a LinkedIn one of its public
-    page. `get(url) -> (status, text)` and the fetchers are injected, so the
+    page. A fetcher that raises did not read the board (ats/*.py), which is
+    UNKNOWN and leaves the row pending. `get(url) -> (status, text)` and the fetchers are injected, so the
     tests never open a socket."""
     for link in (row.get("employer_url"), row.get("job_url"), row.get("url")):
         key = board_key(link)

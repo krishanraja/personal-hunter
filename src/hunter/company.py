@@ -344,6 +344,8 @@ class CompanyScore:
     total: float
     components: list[Component] = field(default_factory=list)
     status: str = ""
+    # Why the company's own site was not read, when it was not.
+    unread: str = ""
 
     @property
     def evidenced_count(self) -> int:
@@ -375,7 +377,10 @@ class CompanyScore:
         """The one line that goes on the sheet next to the number."""
         ranked = sorted((c for c in self.components if c.evidenced),
                         key=lambda c: -abs(c.points))
-        return "; ".join(f"{c.evidence} ({c.points:+g})" for c in ranked[:limit])
+        said = [f"{c.evidence} ({c.points:+g})" for c in ranked[:limit]]
+        if self.unread and self.status == NEEDS_EVIDENCE:
+            said.insert(0, self.unread)
+        return "; ".join(said)
 
     def unknowns(self) -> list[str]:
         return [c.name for c in self.components if c.unknown]

@@ -28,6 +28,8 @@ import re
 
 import requests
 
+from .. import polite
+
 UA = {"User-Agent": "Mozilla/5.0 (compatible; hunter/1.0)"}
 
 # Verified against the live boards on 2026-09-20. Each one was checked to
@@ -120,38 +122,55 @@ def network_id(body: str) -> str:
 
 
 def fetch(firm: str, timeout: int = 25) -> list[dict]:
-    """Every company in a firm's portfolio, with its facts.
+    """Every company in a firm's portfolio that could be read, with its facts.
+    read_firm says whether that was all of them."""
+    return read_firm(firm, timeout=timeout)[0]
+
+
+def read_firm(firm: str, timeout: int = 25) -> tuple[list[dict], str]:
+    """(companies, why it is only part of the portfolio, or "").
 
     Falls back to whatever the page itself serialised if the API stops
     answering, because 13 companies with facts is worth more than an
-    exception, and the count is reported either way so a fallback cannot
-    pass for the whole portfolio.
+    exception. A bad page part way through keeps what was read before it.
+    Either way the second value says so, because a part of a portfolio that
+    passes for the whole is not looked at again for a week.
     """
     url = FIRMS.get(firm)
     if not url:
         raise KeyError(f"no portfolio board on record for {firm!r}")
-    page = requests.get(url, headers=UA, timeout=timeout)
+    page = polite.ask(requests.get, url, headers=UA, timeout=timeout)
     page.raise_for_status()
     cid = network_id(page.text)
     rows: list[dict] = []
+    partial = "" if cid else "the page named no board to page through"
     if cid:
         headers = dict(UA)
         headers.update({"Content-Type": "application/json",
                         "Accept": "application/json"})
         seen = set()
         total = None
+        received = 0
         for n in range(MAX_PAGES):
-            r = requests.post(API.format(cid=cid), headers=headers,
-                              timeout=timeout,
-                              json={"page": n, "per_page": PER_PAGE})
-            if not r.ok:
+            try:
+                r = polite.ask(requests.post, API.format(cid=cid), headers=headers,
+                               timeout=timeout,
+                               json={"page": n, "per_page": PER_PAGE})
+                if not r.ok:
+                    partial = f"page {n + 1} answered {getattr(r, 'status_code', 'an error')}"
+                    break
+                results = r.json().get("results") or {}
+            except (requests.RequestException, ValueError, AttributeError) as e:
+                partial = f"page {n + 1} could not be read ({e.__class__.__name__})"
                 break
-            results = r.json().get("results") or {}
             if total is None:
                 total = results.get("count")
             got = results.get("companies") or []
             if not got:
+                if n == 0 or (total is not None and received < total):
+                    partial = f"page {n + 1} was empty"
                 break
+            received += len(got)
             for c in got:
                 slug = c.get("slug")
                 if not slug or slug in seen or not c.get("name"):
@@ -166,33 +185,46 @@ def fetch(firm: str, timeout: int = 25) -> list[dict]:
                     "industryTags": c.get("industry_tags"),
                     "activeJobsCount": c.get("active_jobs_count"),
                 })
-            if total is not None and len(seen) >= total:
+            if total is not None and received >= total:
                 break
+        else:
+            partial = f"stopped after {MAX_PAGES} pages"
+        if partial and total is not None:
+            partial = f"{len(rows)} of {total}, {partial}"
     if not rows:
         rows = parse(page.text)
     for row in rows:
         row["firm"] = firm
         row["source_url"] = url
-    return rows
+    return rows, partial
 
 
-def fetch_all(timeout: int = 25) -> tuple[list[dict], list[str]]:
-    """(companies, notes). A firm that fails is named, never silently absent."""
+def fetch_all(timeout: int = 25, *, firms: list[str] | None = None,
+              unfinished: list[str] | None = None) -> tuple[list[dict], list[str]]:
+    """(companies, notes). A firm that fails is named, never silently absent.
+    `firms` asks only those; a firm not read in full is added to `unfinished`."""
     from . import consider
     out, notes = [], []
-    readers = [(f, lambda f=f: fetch(f, timeout=timeout)) for f in FIRMS]
-    readers += [(f, lambda f=f: consider.fetch_companies(f)) for f in consider.BOARDS]
+    unfinished = unfinished if unfinished is not None else []
+    readers = [(f, lambda f=f: read_firm(f, timeout=timeout)) for f in FIRMS]
+    readers += [(f, lambda f=f: (consider.fetch_companies(f), "")) for f in consider.BOARDS]
     for firm, read in readers:
+        if firms and firm not in firms:
+            continue
         try:
-            rows = read()
+            rows, partial = read()
         except Exception as e:
             notes.append(f"{firm} portfolio unavailable: {e.__class__.__name__}")
+            unfinished.append(firm)
             continue
+        if partial or not rows:
+            unfinished.append(firm)
         if not rows:
             notes.append(f"{firm} portfolio page serialised no companies")
             continue
         out.extend(rows)
-        notes.append(f"{firm}: {len(rows)} portfolio companies")
+        notes.append(f"{firm}: {len(rows)} portfolio companies"
+                     + (f", PARTIAL ({partial}); asked again next run" if partial else ""))
     return out, notes
 
 
@@ -231,14 +263,38 @@ def to_facts(row: dict):
 # ---------- keeping it, so a run pays for the sweep once ----------
 
 TABLE = "hunter_portfolio_companies"
+# system_config: the firms the last sweep did not read in full, a JSON list.
+# The rows it did read are dated today, so without this a sweep that stopped
+# on page three looked fresh for a week.
+UNFINISHED_KEY = "hunter_portfolio_unfinished"
 
 
-def refresh(cfg) -> tuple[int, list[str]]:
-    """Sweep every firm and write what came back. (count, notes)."""
+def unfinished_firms(cfg) -> list[str]:
+    from . import consider
+    try:
+        got = json.loads(cfg.optional(UNFINISHED_KEY, "") or "[]")
+    except (ValueError, AttributeError):
+        return []
+    known = set(FIRMS) | set(consider.BOARDS)
+    return [f for f in got if f in known] if isinstance(got, list) else []
+
+
+def _save_unfinished(cfg, firms: list[str]) -> None:
+    from ..config import db_insert
+    db_insert(cfg, "system_config",
+              [{"key": UNFINISHED_KEY, "value": json.dumps(sorted(set(firms)))}],
+              on_conflict="key", merge=True)
+
+
+def refresh(cfg, firms: list[str] | None = None) -> tuple[int, list[str]]:
+    """Sweep every firm, or only `firms`, and write what came back.
+    (count, notes). Firms not read in full are kept for the next run."""
     from ..config import db_insert
     from . import company_key
 
-    rows, notes = fetch_all()
+    before = unfinished_firms(cfg)
+    unfinished: list[str] = []
+    rows, notes = fetch_all(firms=firms, unfinished=unfinished)
     out, seen = [], set()
     for r in rows:
         key = company_key(r.get("name") or "")
@@ -256,6 +312,12 @@ def refresh(cfg) -> tuple[int, list[str]]:
         })
     if out:
         db_insert(cfg, TABLE, out, on_conflict="key", merge=True)
+    if sorted(set(unfinished)) != sorted(set(before)):
+        try:
+            _save_unfinished(cfg, unfinished)
+        except Exception as e:
+            notes.append(f"which portfolios are unfinished was not saved: "
+                         f"{e.__class__.__name__}")
     return len(out), notes
 
 
@@ -265,7 +327,8 @@ REFRESH_DAYS = 7
 
 
 def refresh_if_stale(cfg, *, days: int = REFRESH_DAYS) -> list[str]:
-    """Sweep the boards only when what hunter holds has aged out.
+    """Sweep the boards only when what hunter holds has aged out, or only the
+    firms the last sweep did not read in full.
 
     Returns lines for the run summary, empty when nothing was needed. Never
     raises: a firm being down is a reason to use last week's facts, not a
@@ -277,13 +340,16 @@ def refresh_if_stale(cfg, *, days: int = REFRESH_DAYS) -> list[str]:
         rows = db_get(cfg, TABLE, {"select": "last_seen", "limit": ALL_ROWS})
     except Exception as e:
         return [f"portfolio cache unreadable: {e.__class__.__name__}"]
+    again: list[str] | None = None
     newest = max((r.get("last_seen") or "" for r in rows), default="")
     if newest:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         if newest > cutoff:
-            return []
+            again = unfinished_firms(cfg)
+            if not again:
+                return []
     try:
-        n, notes = refresh(cfg)
+        n, notes = refresh(cfg, firms=again) if again else refresh(cfg)
     except Exception as e:
         return [f"portfolio refresh failed, using what hunter already holds: "
                 f"{e.__class__.__name__}"]
