@@ -42,6 +42,7 @@ from .gates import FLOOR, names_foreign_geo, run_gates
 from . import (alerts, amend, comp as comp_mod, employer, invariants, judge, layout, learn,
                northstar, preflight, schedule)
 from .report import report_run
+from . import polite
 from . import verdicts
 from . import router
 from . import leave as leave_mod
@@ -1890,7 +1891,13 @@ def cmd_drain(command_id: str | None = None) -> int:
         out = newsletter_step(cfg, apply=True)
         if out["new"]:
             say("\n".join(newsletter_lines(out)))
+        if NEWSLETTER in LOST:
+            LOST.remove(NEWSLETTER)
     except Exception as e:
+        # Kept for the batch this drain may run, whose record the watchdog
+        # reads. It was one line in a green log on every run for six weeks.
+        if NEWSLETTER not in LOST:
+            LOST.append(NEWSLETTER)
         say(f"newsletter check skipped: {e.__class__.__name__}: {e}")
     if not command_id:
         # A full run that is owed runs here, whichever trigger woke this drain.
@@ -2073,13 +2080,15 @@ def cmd_reconcile() -> int:
 
 def fetch_with_retry(fetch, slug: str, pid: str, attempts: int = 2):
     """One transient network failure (timeout, reset) never decides liveness
-    or aborts a run; the second consecutive one propagates to the caller."""
+    or aborts a run; the second consecutive one propagates to the caller. A
+    refusal (any 4xx) is an answer and is not asked again."""
     import requests as requests_mod
     for i in range(attempts):
         try:
             return fetch(slug, pid)
-        except requests_mod.RequestException:
-            if i + 1 == attempts:
+        except requests_mod.RequestException as e:
+            status = getattr(getattr(e, "response", None), "status_code", None) or 0
+            if i + 1 == attempts or 400 <= status < 500:
                 raise
             time.sleep(2)
 
@@ -3867,6 +3876,8 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
 
     counts = {"discovered": 0, "senior": 0, "fresh": 0, "resolved": 0,
               "recorded": 0, "staged": 0, "unresolved": 0, "spend_usd": 0.0}
+    for name in LOST:
+        source_failed(counts, name)
     postings = []
     from .ats import discover as disc
     board_cache = disc.load_cache(cfg)
@@ -3976,18 +3987,18 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
         # relevance sorted postings each family query returns. Without this
         # the a16z leg contributed 4 of the 233 roles that have ever reached
         # his sheet, and a LinkedIn keyword sweep contributed 149.
-        probed = learned_boards = 0
+        probed = learned_boards = unanswered = 0
         budget = int(cfg.optional("hunter_max_board_probes_per_run", "120"))
         for c in a16z.board_probe_plan(kept, cache, cap=budget):
             probed += 1
-            hit = None
-            for slug in disc.slug_candidates(c["name"]):
-                hit = disc.probe(slug)
-                if hit:
-                    cache[c["slug"]] = {"ats": hit[0], "slug": slug}
-                    learned_boards += 1
-                    break
-            if not hit:
+            hit, unread = disc.find_board(c["name"])
+            if hit:
+                cache[c["slug"]] = {"ats": hit[0], "slug": hit[1]}
+                learned_boards += 1
+            elif unread:
+                # A board that did not answer is not a miss: asked again next run.
+                unanswered += 1
+            else:
                 # Remember the miss so the next run spends its budget on
                 # companies it has not tried, not on the same 17 every week.
                 cache[c["slug"]] = {"missed_at": NOW()}
@@ -4013,7 +4024,9 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
                 summary.append(f"a16z board write failed, cache still holds them: "
                                f"{e.__class__.__name__}: {e}")
         summary.append(f"a16z boards: probed {probed} portfolio companies, "
-                       f"found {learned_boards} readable board(s)")
+                       f"found {learned_boards} readable board(s)"
+                       + (f"; {unanswered} could not be asked and are tried again "
+                          f"next run" if unanswered else ""))
 
         board_posts, failed = a16z.family_sweep()
         learned = 0
@@ -4074,7 +4087,7 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
         cache = disc.load_cache(cfg)
         fns = {"greenhouse": greenhouse.board, "ashby": ashby.board, "lever": lever.board}
         swept_slugs = {slugify(c) for c in swept_companies}
-        extra = 0
+        boards = []
         for ck, hit in cache.items():
             # This used to skip every slug in canon.universe, on the
             # assumption the first leg had already swept it. The first leg
@@ -4086,13 +4099,8 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
             # hoped to be.
             if disc.is_miss(hit) or ck in swept_slugs or hit["ats"] not in fns:
                 continue
-            try:
-                board = fns[hit["ats"]](hit["slug"])
-                postings.extend(board)
-                extra += 1
-            except Exception:
-                continue
-        summary.append(f"learned boards swept in full: {extra}")
+            boards.append((hit["ats"], hit["slug"]))
+        postings.extend(sweep_boards(boards, fns, counts, summary))
     except Exception as e:
         summary.append(f"learned board sweep skipped: {e.__class__.__name__}")
     postings.extend(board_only)
@@ -4155,6 +4163,51 @@ def source_and_stage(cfg: Config, canon: Canon, sheet: Sheet,
     if counts.get("sources_failed"):
         staged["sources_failed"] = counts["sources_failed"]
     return staged
+
+
+# Sources that broke in this process before the batch began, by the name his
+# email uses. The newsletter is read by the drain, not by the batch.
+NEWSLETTER = "the a16z jobs newsletter"
+LOST: list[str] = []
+
+# A system with fewer boards than this says nothing about itself by failing.
+MIN_BOARDS_TO_JUDGE = 3
+
+
+def sweep_boards(boards: list[tuple[str, str]], fns: dict, counts: dict,
+                 summary: list[str]) -> list:
+    """Every posting on these (ats, slug) boards. A failure used to be passed
+    over in silence, so a system that refused every board read as a system
+    with nothing open. Now each system's failures are counted, and one that
+    fails on more than half its boards is a failed source. A 404 is a board
+    that has gone, which is an answer, and is counted apart."""
+    postings: list = []
+    asked: dict[str, int] = {}
+    failed: dict[str, int] = {}
+    gone = 0
+    for ats, slug in boards:
+        asked[ats] = asked.get(ats, 0) + 1
+        try:
+            postings.extend(fns[ats](slug))
+        except Exception as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status in polite.GONE:
+                gone += 1
+            else:
+                failed[ats] = failed.get(ats, 0) + 1
+    read = len(boards) - gone - sum(failed.values())
+    summary.append(f"learned boards swept in full: {read}"
+                   + (f"; {gone} gone" if gone else ""))
+    if failed:
+        summary.append("learned boards not read: " + ", ".join(
+            f"{ats} {n} of {asked[ats]}" for ats, n in sorted(failed.items())))
+    for ats, n in sorted(failed.items()):
+        if asked[ats] >= MIN_BOARDS_TO_JUDGE and n * 2 > asked[ats]:
+            source_failed(counts, f"the {ats.capitalize()} job boards")
+            summary.append(f"FAILED SOURCE: more than half the {ats.capitalize()} job "
+                           f"boards could not be read, so their roles are missing from "
+                           f"this batch, not absent")
+    return postings
 
 
 # How the paid sweep is named wherever its failure is told: the review email,
@@ -4465,12 +4518,13 @@ def company_scores(cfg: Config, names: list[str], sheet: Sheet | None = None,
             url = "/".join(parts[:3]) if len(parts) >= 3 else careers_url
         if not url and domain:
             url = domain if domain.startswith("http") else "https://" + domain
-        guessed = False
+        guessed, unread = False, ""
         if not url:
             url, _ = intel.resolve_domain(name)
             guessed = bool(url)
         if url:
-            site, _ = intel.site_facts(url)
+            site, notes = intel.site_facts(url)
+            unread = next((n for n in notes if n.startswith(intel.UNREAD)), "")
             if guessed and site:
                 site = intel.mark_guessed(site)
             for a, fact in site.items():
@@ -4507,7 +4561,9 @@ def company_scores(cfg: Config, names: list[str], sheet: Sheet | None = None,
         a16z_member = bool(got.pop("a16z_portfolio", False))
         facts = comp_score.Facts(slug=k, name=name, a16z_portfolio=a16z_member,
                                  **got)
-        return comp_score.score_company(facts)
+        scored = comp_score.score_company(facts)
+        scored.unread = unread
+        return scored
 
     scored_now = []
     batch = fresh[:budget]
@@ -4543,6 +4599,10 @@ def company_scores(cfg: Config, names: list[str], sheet: Sheet | None = None,
     if summary is not None and scored_now:
         summary.append(f"scored {len(scored_now)} company(ies) this run; "
                        f"{max(0, len(fresh) - len(batch))} left for next run")
+        refused = sum(1 for s in scored_now if s.unread)
+        if refused:
+            summary.append(f"company sites that could not be read, or refused hunter "
+                           f"and were left unread: {refused}")
     return out
 
 
@@ -5140,7 +5200,12 @@ def stage_sent(cfg: Config, canon: Canon, sheet: Sheet, items: list[dict],
             continue
         fetch = fetchers.get(it.get("ats") or "")
         if fetch:
-            live, jd, jd_url = fetch_with_retry(fetch, it["slug"], it["posting_id"])
+            try:
+                live, jd, jd_url = fetch_with_retry(fetch, it["slug"], it["posting_id"])
+            except Exception as e:
+                out.append({"job_id": role_id, "outcome": "its board could not be read, so "
+                            f"nothing was decided; send it again ({e.__class__.__name__})"})
+                continue
             liveness = "checked"
             if not live:
                 out.append({"job_id": role_id, "outcome": "the posting is gone from its board"})
@@ -11248,7 +11313,9 @@ def main(argv: list[str]) -> int:
             o = outcomes.get(key) or {}
             rows[t_.row] = [s.total, s.tier or "", board, targets.today(),
                             o.get("seen") or "", o.get("yes") or "",
-                            o.get("no") or "", (s.status or s.why(2))[:400]]
+                            o.get("no") or "",
+                            "; ".join(x for x in (s.status or s.why(2), s.unread)
+                                      if x)[:400]]
         if "--apply" in argv and rows:
             for line in targets.write_hunter_columns(sheet, rows):
                 say(line)

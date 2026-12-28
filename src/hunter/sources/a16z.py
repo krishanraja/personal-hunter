@@ -28,6 +28,7 @@ import re
 
 import requests
 
+from .. import polite
 from . import RolePosting
 
 BASE = "https://jobs.a16z.com"
@@ -143,7 +144,7 @@ def excluded(company: dict) -> bool:
 
 
 def fetch_companies(timeout: int = 30) -> list[dict]:
-    r = requests.get(f"{BASE}/companies", headers=UA, timeout=timeout)
+    r = polite.ask(requests.get, f"{BASE}/companies", headers=UA, timeout=timeout)
     r.raise_for_status()
     return parse_companies(r.text)
 
@@ -151,7 +152,7 @@ def fetch_companies(timeout: int = 30) -> list[dict]:
 def fetch_family(query: str, timeout: int = 30) -> list[dict]:
     # Built by hand rather than with params=: requests encodes a space as a
     # plus, and the site treats a plus literally and returns nothing.
-    r = requests.get(f"{BASE}/jobs?q={query.replace(' ', '%20')}",
+    r = polite.ask(requests.get, f"{BASE}/jobs?q={query.replace(' ', '%20')}",
                      headers=UA, timeout=timeout)
     r.raise_for_status()
     return parse_jobs(r.text)

@@ -71,10 +71,15 @@ def test_ashby_live_posting_from_app_data(ashby_fixture, monkeypatch):
     assert all("posting-api" not in u for u in spy.requested), spy.requested
 
 
-def test_ashby_missing_app_data_means_dead(ashby_fixture, monkeypatch):
+def test_ashby_missing_app_data_means_dead(monkeypatch):
+    """On Ashby's own page only. The bare page this used to be tested with
+    could have been anybody's, a proxy's included, and is unknown now
+    (tests/test_unknown_not_dead.py)."""
     import hunter.ats.ashby as ashby
     url = "https://jobs.ashbyhq.com/harvey/dead-posting"
-    spy = SpyTransport({url: ashby_fixture["dead_page_html"]})
+    shell = ("<html><head><script src='https://cdn.ashbyprd.com/frontend/index.js'>"
+             "</script></head><body><div id='root'></div></body></html>")
+    spy = SpyTransport({url: shell})
     monkeypatch.setattr(ashby, "requests", spy)
     live, jd_text, _ = ashby.fetch_posting("harvey", "dead-posting")
     assert live is False

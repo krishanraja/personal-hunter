@@ -6,8 +6,8 @@ inside the page (in_iframe=1 serves the frame's own document). There is no
 public posting API, so the frame's HTML is the source, the same way Lever's
 apply page is read. A 404, or a page that says the job is no longer
 available, is a dead posting; anything else that carries a description is
-live. An answer that is neither is not a verdict: it raises, and the caller
-records it unverified.
+live. An answer that is neither, a bot check included, is not a verdict: it
+raises, and the caller records it unverified.
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ import html as html_mod
 import re
 
 import requests
+
+from .. import polite
 
 UA = {"User-Agent": "Mozilla/5.0 (hunter)"}
 GONE = ("no longer available", "position has been filled", "job you are looking for",
@@ -47,6 +49,8 @@ def fetch_posting(slug: str, posting_id: str) -> tuple[bool, str, str]:
         return False, "", url
     if r.status_code >= 400:
         raise RuntimeError(f"iCIMS answered {r.status_code}")
+    if polite.is_challenge(r.text):
+        raise polite.Unread("iCIMS answered with a bot check")
     text = _text(r.text)
     low = text.lower()
     if any(g in low for g in GONE) and len(text) < 3000:

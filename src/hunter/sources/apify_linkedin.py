@@ -20,7 +20,8 @@ What a paid run must never do, each one a thing it did:
    message carries the URL into the emailed summary. It is a header now.
 5. Spend without a ceiling. A per-run tracker existed and nothing above it.
    hunter_apify_max_usd_per_month is checked before any request, from hunter's
-   own ledger of runs (hunter_apify_runs) cross-checked against Apify's.
+   own ledger of runs (hunter_apify_runs) cross-checked against Apify's. When
+   neither can be read the month's cost is unknown and nothing is started.
 
 The forbidden actors still hard-fail before any HTTP: BHzefUZlZRKWxkTck returns
 cached global data regardless of filters; pZezG04IIqOdtiwu7 is a rented actor
@@ -29,6 +30,7 @@ Krish does not have.
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -77,6 +79,15 @@ class ApifyCeilingReached(RuntimeError):
     """This month's ceiling would be passed. Nothing was started."""
 
 
+class ApifySpendUnknown(RuntimeError):
+    """Neither the ledger nor Apify could say what this month has cost.
+    Nothing was started."""
+
+
+class ApifyBuildSetting(RuntimeError):
+    """The pinned builds could not be read. Nothing was started."""
+
+
 class SpendTracker:
     def __init__(self, cap_usd: float):
         self.cap = cap_usd
@@ -114,48 +125,76 @@ def _db(cfg):
     return db_get, db_insert, db_patch
 
 
-def month_to_date_usd(cfg, token: str, *, actor_id: str | None = None) -> float:
-    """What hunter's Apify runs have cost since the start of this UTC month.
+def month_to_date_usd(cfg, token: str, *, actor_id: str | None = None) -> float | None:
+    """What hunter's Apify runs have cost since the start of this UTC month,
+    or None when nothing could say.
 
     hunter's own ledger first. For an actor only hunter runs (the LinkedIn
     jobs actor), Apify's own list of that actor's runs is the cross-check, and
     the larger figure wins, so a ledger write that failed cannot make the
-    month look cheaper than it was.
+    month look cheaper than it was. Neither readable is unknown, never 0: a
+    ceiling measured against a made-up nought is no ceiling.
     """
-    db_get, _, db_patch = _db(cfg)
+    db_get, _, _ = _db(cfg)
     start = _now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    total = 0.0
+    known: list[float] = []
     try:
         rows = db_get(cfg, LEDGER, {"select": "run_id,usage_usd,finished_at",
                                     "started_at": f"gte.{start.isoformat()}"})
     except Exception:
-        rows = []
-    for r in rows:
-        usd = r.get("usage_usd")
-        if usd is None and not r.get("finished_at"):
-            try:
-                got = requests.get(f"{APIFY}/actor-runs/{r['run_id']}",
-                                   headers=_headers(token), timeout=30)
-                if got.status_code == 200:
-                    usd = (got.json().get("data") or {}).get("usageTotalUsd")
-            except requests.RequestException:
-                usd = None
-        total += float(usd or 0)
+        rows = None
+    if rows is not None:
+        total = 0.0
+        for r in rows:
+            usd = r.get("usage_usd")
+            if usd is None and not r.get("finished_at"):
+                try:
+                    got = requests.get(f"{APIFY}/actor-runs/{r['run_id']}",
+                                       headers=_headers(token), timeout=30)
+                    if got.status_code == 200:
+                        usd = (got.json().get("data") or {}).get("usageTotalUsd")
+                except requests.RequestException:
+                    usd = None
+            total += float(usd or 0)
+        known.append(total)
     if actor_id == PRIMARY_LINKEDIN:
-        theirs = 0.0
         try:
             got = requests.get(f"{APIFY}/acts/{actor_id}/runs",
                                params={"desc": 1, "limit": 200},
                                headers=_headers(token), timeout=30)
             if got.status_code == 200:
-                for run in (got.json().get("data") or {}).get("items") or []:
-                    at = str(run.get("startedAt") or "")
-                    if at >= start.isoformat()[:19]:
-                        theirs += float(run.get("usageTotalUsd") or 0)
-        except requests.RequestException:
+                known.append(sum(
+                    float(run.get("usageTotalUsd") or 0)
+                    for run in got.json()["data"]["items"]
+                    if str(run.get("startedAt") or "") >= start.isoformat()[:19]))
+        except (requests.RequestException, ValueError, KeyError, TypeError):
             pass
-        total = max(total, theirs)
-    return round(total, 4)
+    return round(max(known), 4) if known else None
+
+
+BUILDS_KEY = "hunter_apify_builds"
+
+
+def pinned_build(cfg, actor_id: str) -> str:
+    """The build of this actor to run, or "" for the actor's own default.
+
+    system_config `hunter_apify_builds` is a JSON object, actor id to a build
+    number or tag as the actor's page in the Apify console names it. Absent,
+    every actor runs its default build, which its author can change at any
+    time. A setting that cannot be read stops the run: going on without the
+    pin he set would be a run he did not ask for.
+    """
+    raw = cfg.optional(BUILDS_KEY, "")
+    if not raw:
+        return ""
+    try:
+        pins = json.loads(raw)
+    except ValueError:
+        pins = None
+    if not isinstance(pins, dict):
+        raise ApifyBuildSetting(f"{BUILDS_KEY} is not a JSON object of actor id to "
+                                f"build; nothing was started")
+    return str(pins.get(actor_id) or "").strip()
 
 
 def run_actor(cfg, actor_id: str, input_obj: dict, *, max_charge_usd: float,
@@ -173,6 +212,10 @@ def run_actor(cfg, actor_id: str, input_obj: dict, *, max_charge_usd: float,
     token = cfg.require(token_key)
     ceiling = float(cfg.optional("hunter_apify_max_usd_per_month", "40"))
     spent = month_to_date_usd(cfg, token, actor_id=actor_id)
+    if spent is None:
+        raise ApifySpendUnknown(
+            "what Apify has cost this month could not be read, so it cannot be held "
+            f"to the ${ceiling:.2f} ceiling and nothing was started")
     if spent + max_charge_usd > ceiling:
         raise ApifyCeilingReached(
             f"Apify this month: ${spent:.2f} of the ${ceiling:.2f} ceiling; a run "
@@ -181,6 +224,9 @@ def run_actor(cfg, actor_id: str, input_obj: dict, *, max_charge_usd: float,
     params = {"maxTotalChargeUsd": f"{max_charge_usd:.4f}"}
     if max_items:
         params["maxItems"] = str(int(max_items))
+    build = pinned_build(cfg, actor_id)
+    if build:
+        params["build"] = build
 
     # The egress proxy occasionally resets the first connection to Apify.
     # Retrying the start POST is safe: no run exists until it succeeds.
@@ -210,6 +256,9 @@ def run_actor(cfg, actor_id: str, input_obj: dict, *, max_charge_usd: float,
             f"${max_charge_usd:.2f}; aborted before it bought anything")
     _ledger_start(cfg, run_id, actor_id, purpose, query_key, max_charge_usd,
                   float(applied), max_items)
+    # The ledger has no column for it, so the log is where it is kept.
+    print(f"apify build: {run.get('buildNumber') or 'not said'}"
+          + (f", pinned to {build}" if build else ", the actor's default"))
 
     deadline = time.time() + timeout_seconds
     status = run.get("status", "RUNNING")

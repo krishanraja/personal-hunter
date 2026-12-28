@@ -16,6 +16,14 @@ it does not invent. The extraction is stored on the post row, so every
 signal downstream can be traced to the sentence it came from.
 
 This module reads a feed and calls a model. It can reach nobody.
+
+The feed is asked under hunter's own name and never another (CLAUDE.md section
+9). It answers 403 to the scheduled job on GitHub's machines (first reported
+12 November 2026, read again in the job's log on 28 December). That same day
+the same request under the same name answered 200 from another machine, and
+its robots.txt allows /feed. So what is refused looks to be where the job
+runs, not what it calls itself, and another name would be a disguise, not a
+fix. While it is refused, the batch says so (run.LOST).
 """
 from __future__ import annotations
 
@@ -157,7 +165,12 @@ def post_links(body_html: str) -> list[str]:
 def fetch_feed(timeout: int = 60) -> list[dict]:
     r = requests.get(FEED, headers=UA, timeout=timeout)
     r.raise_for_status()
-    return parse_feed(r.text)
+    posts = parse_feed(r.text)
+    if not posts:
+        # A feed always carries its last posts, so this is a changed page or a
+        # bot check, never a quiet week.
+        raise RuntimeError("the feed answered and no post could be read")
+    return posts
 
 
 def new_posts(cfg: Config, posts: list[dict]) -> list[dict]:

@@ -1,7 +1,13 @@
 """Ashby client. THE RULE, from the 2026-08-11 incident (three false
 negatives): liveness and the JD come ONLY from the direct posting page's
 window.__appData. The posting-api job-board list may be used for discovery,
-never for liveness. If __appData is absent entirely, the posting is dead.
+never for liveness.
+
+What is dead: a 404 or 410 (what Ashby answers for a gone posting, read
+2026-12-28), a page whose __appData has no posting or an unlisted one, and
+Ashby's own page shell with no __appData at all. What is not known, and
+raises: any other refusal or outage, a bot check, a page that is not Ashby's,
+__appData cut short, and Ashby's own maintenance mode.
 """
 from __future__ import annotations
 
@@ -11,6 +17,7 @@ import re
 
 import requests
 
+from .. import polite
 from ..sources import RolePosting
 
 UA = {"User-Agent": "Mozilla/5.0 (hunter)"}
@@ -54,15 +61,27 @@ def extract_app_data(page: str) -> dict | None:
     return None
 
 
+# Every page Ashby serves loads its scripts from here. A page without it was
+# written by somebody else: a proxy, a bot check, an error page.
+ASHBY_PAGE = "ashbyprd.com"
+
+
 def fetch_posting(slug: str, posting_id: str) -> tuple[bool, str, str]:
-    """(live, jd_text, jd_url) from the direct posting page only."""
+    """(live, jd_text, jd_url) from the direct posting page only. Raises when
+    the page was not read; see the module rule."""
     url = f"https://jobs.ashbyhq.com/{slug}/{posting_id}"
     r = requests.get(url, headers=UA, timeout=30)
-    if r.status_code >= 400:
+    if r.status_code in polite.GONE:
         return False, "", url
+    r.raise_for_status()
     data = extract_app_data(r.text)
     if data is None:
-        return False, "", url  # a JS shell with no appData is a dead posting
+        if ("__appData" in r.text or polite.is_challenge(r.text)
+                or ASHBY_PAGE not in r.text):
+            raise polite.Unread("the page was not a readable Ashby posting")
+        return False, "", url  # Ashby's own shell with no appData is a dead posting
+    if data.get("maintenanceMode"):
+        raise polite.Unread("Ashby is in maintenance")
     posting = data.get("posting") or {}
     if not posting or posting.get("isListed") is False:
         return False, "", url
@@ -71,8 +90,8 @@ def fetch_posting(slug: str, posting_id: str) -> tuple[bool, str, str]:
 
 def board(slug: str) -> list[RolePosting]:
     """Discovery only. Never a liveness source; see the module rule."""
-    r = requests.get(
-        f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
+    r = polite.ask(
+        requests.get, f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
         params={"includeCompensation": "true"}, headers=UA, timeout=30)
     r.raise_for_status()
     out = []

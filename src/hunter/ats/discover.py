@@ -20,6 +20,7 @@ import re
 
 import requests
 
+from .. import polite
 from ..config import Config, db_insert
 from ..sources import slugify
 
@@ -62,19 +63,42 @@ def slug_candidates(company: str) -> list[str]:
 
 
 def probe(slug: str, timeout: int = 12) -> tuple[str, int] | None:
-    """(ats, job count) for the first board that answers with postings."""
+    """(ats, job count) for the first board that answers with postings. None
+    when every board answered and none has it; polite.Unread when one did not
+    answer, because then the company may well be on it."""
+    unread = False
     for ats, url, key in BOARDS:
         try:
-            r = requests.get(url.format(slug=slug), headers=UA, timeout=timeout)
-            if not r.ok:
+            r = polite.ask(requests.get, url.format(slug=slug), headers=UA, timeout=timeout)
+            if r.status_code in polite.GONE:
                 continue
+            r.raise_for_status()
             body = r.json()
             jobs = body if key is None else (body or {}).get(key) or []
             if isinstance(jobs, list) and jobs:
                 return ats, len(jobs)
         except Exception:
-            continue
+            unread = True
+    if unread:
+        raise polite.Unread("a job board did not answer")
     return None
+
+
+def find_board(company: str) -> tuple[tuple[str, str] | None, bool]:
+    """((ats, slug) or None, whether some board did not answer), by guessing
+    slugs. A miss is only a miss when the second is False: a rate limit or an
+    outage says nothing about where the company posts, and remembering it as
+    a miss kept the company out of the sweep for a week."""
+    unread = False
+    for slug in slug_candidates(company):
+        try:
+            hit = probe(slug)
+        except polite.Unread:
+            unread = True
+            continue
+        if hit:
+            return (hit[0], slug), unread
+    return None, unread
 
 
 # A careers page almost always links straight at the board, which answers
@@ -102,15 +126,24 @@ def from_careers_page(url: str, timeout: int = 15) -> tuple[str, str] | None:
     Deterministic where slug guessing is a lottery: hunter had no mapping for
     32 of the 52 companies Krish named, and every one of them publishes a
     careers page that links at its own board.
+
+    None is a page that answered and names no board, or refused hunter (an
+    answer, and asking it daily would not be polite). A rate limit, an outage
+    or no answer at all raises polite.Unread.
     """
     if not url:
         return None
     if not url.startswith("http"):
         url = "https://" + url.lstrip("/")
     try:
-        r = requests.get(url, headers=UA, timeout=timeout, allow_redirects=True)
+        r = polite.ask(requests.get, url, headers=UA, timeout=timeout, allow_redirects=True)
+    except requests.RequestException as e:
+        raise polite.Unread(f"careers page: {e.__class__.__name__}") from None
     except Exception:
         return None
+    status = getattr(r, "status_code", 200)
+    if status == 429 or status >= 500:
+        raise polite.Unread(f"careers page answered {status}")
     if not r.ok:
         return None
     for m in BOARD_LINK.finditer(r.text):
@@ -182,7 +215,8 @@ def discover(cfg: Config, company: str, cache: dict | None = None,
     """(ats, slug) for a company, from cache, its careers page, or by probing.
 
     None means the company boards somewhere hunter cannot read, which is not
-    the same as the role being dead and is never reported as such.
+    the same as the role being dead and is never reported as such. It is
+    remembered as a miss only when everything asked gave an answer.
     """
     from datetime import datetime, timezone
     key = slugify(company)
@@ -193,21 +227,23 @@ def discover(cfg: Config, company: str, cache: dict | None = None,
         if not _miss_is_stale(hit):
             return None
         # Stale miss: fall through and probe again.
-    found = None
+    found, unread = None, False
     # The careers page first, because it is an answer rather than a guess.
     if careers_url:
         root = "/".join(careers_url.split("/")[:3])
         for path in CAREERS_PATHS:
-            found = from_careers_page(careers_url if not path else root + path)
+            try:
+                found = from_careers_page(careers_url if not path else root + path)
+            except polite.Unread:
+                # The site is down or asked for quiet: its other pages wait too.
+                unread = True
+                break
             if found:
                 break
     if not found:
-        for slug in slug_candidates(company):
-            hit = probe(slug)
-            if hit:
-                found = (hit[0], slug)
-                break
-    if cache is not None:
+        found, boards_unread = find_board(company)
+        unread = unread or boards_unread
+    if cache is not None and (found or not unread):
         cache[key] = ({"ats": found[0], "slug": found[1]} if found else
                       {"missed_at": datetime.now(timezone.utc).isoformat()})
     return found
